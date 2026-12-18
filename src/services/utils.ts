@@ -1,7 +1,7 @@
 import * as path from "path";
 import axios from "axios";
 import * as fs from "fs";
-import { Page } from "puppeteer";
+import { Page } from "playwright";
 
 export const sleep = (seconds: number) =>
     new Promise((r) => setTimeout(r, seconds * 1000));
@@ -58,7 +58,7 @@ export const getVideoName = (videoUrl: string): string => {
 };
 
 export const installMouseHelper = async (page: Page) => {
-    await page.evaluateOnNewDocument(() => {
+    await page.addInitScript(() => {
         // Install mouse helper only for top-level frame.
         if (window !== window.parent) return;
         window.addEventListener(
@@ -69,7 +69,7 @@ export const installMouseHelper = async (page: Page) => {
                 styleElement.innerHTML = `
             puppeteer-mouse-pointer {
               pointer-events: none;
-              position: absolute;
+              position: fixed;
               top: 0;
               z-index: 99999999999999999;
               left: 0;
@@ -108,8 +108,8 @@ export const installMouseHelper = async (page: Page) => {
                 document.addEventListener(
                     "mousemove",
                     (event) => {
-                        box.style.left = event.pageX + "px";
-                        box.style.top = event.pageY + "px";
+                        box.style.left = event.clientX + "px";
+                        box.style.top = event.clientY + "px";
                         updateButtons(event.buttons);
                     },
                     true

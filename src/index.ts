@@ -1,6 +1,7 @@
 import express from "express";
 import WebSocket from "ws";
 import http from "http";
+import path from "path";
 import mongoose from "mongoose";
 import dotenv from "dotenv";
 import { DEV_DATABASE_URL, DEV_PORT } from "./config";
@@ -29,6 +30,10 @@ app.use("/agents", agentsRouter);
 app.use("/jobs", jobsRouter);
 app.use("/texts", textsRouter);
 app.use("/images", imagesRouter);
+// Live view of an agent's browser, to solve security checks remotely.
+app.get("/monitor/:username", (_req, res) =>
+    res.sendFile(path.join(__dirname, "../src/public/monitor.html"))
+);
 
 const server = http.createServer(app);
 

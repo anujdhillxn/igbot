@@ -1,4 +1,3 @@
-import { ElementHandle } from "puppeteer";
 import { AgentStatus, IAgent, IMessage } from "../types/logic";
 import {
     MAX_FOLDER_SIZE,
@@ -10,11 +9,10 @@ import {
     randomIntegerBetween,
     sleep,
 } from "./utils";
-import puppeteer from "puppeteer-extra";
+import { chromium } from "playwright-extra";
 import StealthPlugin from "puppeteer-extra-plugin-stealth";
-import AdblockerPlugin from "puppeteer-extra-plugin-adblocker";
-puppeteer.use(StealthPlugin());
-puppeteer.use(AdblockerPlugin({ blockTrackers: true }));
+import { PlaywrightBlocker } from "@ghostery/adblocker-playwright";
+chromium.use(StealthPlugin());
 import * as fs from "fs";
 import * as path from "path";
 import { editAccount, findAccount } from "./account";
@@ -28,6 +26,14 @@ import {
     matchesAnyImage,
 } from "./image";
 import { getLogger } from "./logger";
+import { runGoal } from "./goalAgent";
+import {
+    dismissPrompts,
+    handOff,
+    isSecurityCheck,
+    loadSession,
+    saveSession,
+} from "./handoff";
 import { Server, WebSocket } from "ws";
 
 export const setAgentProperties = (
@@ -55,36 +61,85 @@ export const createNewMonitor = async (
         console.log(`Agent ${username} is not active.`);
         return;
     }
-    const [page] = await agents[username].browser.pages();
-    const client = await page.target().createCDPSession();
+    const { page } = agents[username];
     const pathName = `/monitor/${username}`;
     console.log(`A client connected to ${pathName}`);
     ws.on("message", (data: string) => {
-        const { x, y, type } = JSON.parse(data);
+        let msg: any;
+        try {
+            msg = JSON.parse(data);
+        } catch (_e) {
+            return;
+        }
+        const { x, y, type, key, text } = msg;
+        const done = (p: Promise<unknown>) => p.catch(() => {});
         switch (type) {
             case "click":
-                page.mouse.click(x, y);
+                done(page.mouse.click(x, y));
                 break;
             case "move":
-                page.mouse.move(x, y);
+                done(page.mouse.move(x, y));
                 break;
             case "scroll":
-                page.mouse.wheel({ deltaY: y, deltaX: x });
+                done(page.mouse.wheel(x, y));
+                break;
+            case "key":
+                done(page.keyboard.press(key));
+                break;
+            case "text":
+                done(page.keyboard.insertText(text));
+                break;
+            case "resize":
+                done(fitViewport(msg.width, msg.height));
+                break;
         }
     });
-    client.on("Page.screencastFrame", async ({ data, sessionId }) => {
-        ws.send(data);
-        client.send("Page.screencastFrameAck", { sessionId }).catch(() => {});
-    });
+    // Stream screenshots of the page itself. Chrome's screencast captures the
+    // browser window instead, which crops or pads the page once it's resized,
+    // so the picture stopped lining up with where clicks land.
+    let open = true;
+    let lastFrame = "";
+    const stream = async () => {
+        while (open && ws.readyState === ws.OPEN) {
+            const started = Date.now();
+            try {
+                const shot = await page.screenshot({
+                    type: "jpeg",
+                    quality: 75,
+                    timeout: 5000,
+                    animations: "allow",
+                    caret: "initial",
+                });
+                const data = shot.toString("base64");
+                const size = page.viewportSize();
+                if (data !== lastFrame && size) {
+                    lastFrame = data;
+                    ws.send(JSON.stringify({ data, width: size.width, height: size.height }));
+                }
+            } catch (_e) {
+                // Page busy or navigating; try again on the next tick.
+            }
+            // Up to about 10 frames a second.
+            await sleep(Math.max(0, 100 - (Date.now() - started)) / 1000);
+        }
+    };
 
-    client.send("Page.startScreencast", {
-        format: "jpeg",
-        quality: 100,
-        everyNthFrame: 1,
-    });
-    ws.on("close", () => {
+    // The viewer's screen sets the page size while they watch; the agent's own
+    // size comes back when they leave.
+    const original = page.viewportSize();
+    const fitViewport = async (width: number, height: number) => {
+        if (!Number.isFinite(width) || !Number.isFinite(height)) return;
+        await page.setViewportSize({
+            width: Math.round(Math.min(2560, Math.max(320, width))),
+            height: Math.round(Math.min(1600, Math.max(400, height))),
+        });
+    };
+
+    stream();
+    ws.on("close", async () => {
+        open = false;
         console.log(`A client disconnected from ${pathName}`);
-        client.send("Page.stopScreencast");
+        if (original) await page.setViewportSize(original).catch(() => {});
     });
     return {
         code: 0,
@@ -117,12 +172,8 @@ export const changePageSize = async (
         if (agents[username].status !== AgentStatus.ERROR)
             return { code: 0, message: "Agent running already." };
     }
-    const { browser } = agents[username];
-    const [page] = await browser.pages();
-    await page.setViewport({
-        width,
-        height,
-    });
+    const { page } = agents[username];
+    await page.setViewportSize({ width, height });
     return { code: 0, message: "Viewport set successfully." };
 };
 
@@ -141,7 +192,9 @@ export const startAgent = async (
         if (agents[username].status !== AgentStatus.ERROR)
             return { code: 0, message: "Agent running already." };
     }
-    const browser = await puppeteer.launch({
+    const browser = await chromium.launch({
+        // Playwright's bundled Chromium has no H.264/AAC, so reels won't play.
+        channel: process.env.BROWSER_CHANNEL || "chrome",
         headless,
         args: [
             "--disable-gpu",
@@ -153,61 +206,102 @@ export const startAgent = async (
             "--deterministic-fetch",
             "--disable-features=IsolateOrigins",
             "--disable-site-isolation-trials",
-            "--start-in-incognito",
-            // '--single-process',
             `--window-size=${width},${height}`,
         ],
-        defaultViewport: {
-            width,
-            height,
-        },
-        executablePath:
-            process.env.NODE_ENV === "production"
-                ? process.env.PUPPETEER_EXECUTABLE_PATH
-                : puppeteer.executablePath(),
     });
-    const [page] = await browser.pages();
-    await page.setViewport({
-        width,
-        height,
+    const context = await browser.newContext({
+        viewport: { width, height },
+        storageState: loadSession(username),
     });
+    const page = await context.newPage();
+    try {
+        const blocker = await PlaywrightBlocker.fromPrebuiltAdsAndTracking(
+            fetch
+        );
+        await blocker.enableBlockingInPage(page);
+    } catch (e) {
+        console.log("Adblocker unavailable.", e);
+    }
     setAgentProperties(agents, username, {
         browser,
+        context,
+        page,
         status: AgentStatus.STARTING,
         headless,
         jobs: [],
     });
+    let keepStatus = false;
     try {
         await installMouseHelper(page);
         //await page.goto("https://codeforces.com");
         await page.goto("https://instagram.com");
-        await page.waitForSelector("input[name=username]");
-        await page.type("input[name=username]", username);
-        await page.type("input[name=password]", account.password);
-        await page.click("button[type=submit]");
-        try {
-            await page.waitForXPath('//*[text()="Not now"]');
-            const [saveInfoButton] = await page.$x('//*[text()="Not now"]');
-            await (saveInfoButton as ElementHandle<Element>).click();
-        } catch (_e) {}
-        try {
-            await page.waitForXPath('//*[text()="Not Now"]');
-            const [turnNotifButton] = await page.$x('//*[text()="Not Now"]');
-            await (turnNotifButton as ElementHandle<Element>).click();
-        } catch (_e) {}
-        try {
-            await page.waitForXPath('//*[text()="Not Now"]');
-            const [turnNotifButton] = await page.$x('//*[text()="Not Now"]');
-            await (turnNotifButton as ElementHandle<Element>).click();
-        } catch (_e) {}
-        return { code: 0, message: "Agent started." };
+        // Instagram has used both name=username/password and name=email/pass.
+        const userInput = page
+            .locator("input[name=username], input[name=email]")
+            .first();
+        const passInput = page
+            .locator("input[name=password], input[name=pass]")
+            .first();
+        const needsLogin = await userInput
+            .waitFor({ timeout: 10000 })
+            .then(() => true)
+            .catch(() => false);
+        if (needsLogin) {
+            await userInput.pressSequentially(username, { delay: 80 });
+            await passInput.pressSequentially(account.password, { delay: 80 });
+            await passInput.press("Enter");
+        }
+        // Instagram may redirect to a security check a few seconds after the
+        // login, so wait until it's clearly logged in or clearly being checked.
+        const loggedIn = page
+            .locator(
+                'svg[aria-label="Home"], svg[aria-label="New post"], a[href="/direct/inbox/"], a[href*="/accounts/onetap"]'
+            )
+            .first();
+        for (let i = 0; i < 45; i++) {
+            if (isSecurityCheck(page.url())) break;
+            if (page.url().includes("/accounts/onetap")) break;
+            if (await loggedIn.isVisible().catch(() => false)) {
+                // Give a late redirect a moment to show up.
+                await page.waitForTimeout(2000);
+                break;
+            }
+            await page.waitForTimeout(1000);
+        }
+        if (isSecurityCheck(page.url())) {
+            // Leave the browser open; a person finishes the check, then it carries on.
+            keepStatus = true;
+            const where = handOff(
+                agents,
+                username,
+                "Instagram is showing a security check."
+            );
+            return {
+                code: 2,
+                message: `Agent ${username} is waiting for you: Instagram is showing a security check. ${where}`,
+            };
+        }
+        if (
+            page.url().includes("/accounts/login") ||
+            (await userInput.isVisible().catch(() => false))
+        ) {
+            throw new Error("Still on the login page; wrong password?");
+        }
+        await dismissPrompts(agents[username]);
+        await saveSession(agents[username], username);
+        return {
+            code: 0,
+            message: needsLogin
+                ? "Agent started."
+                : "Agent started with its saved session.",
+        };
     } catch (e) {
         console.log(e);
         browser.close();
         delete agents[username];
         return { code: 1, message: "Error while starting agent." };
     } finally {
-        if (username in agents) {
+        if (username in agents && !keepStatus) {
             setAgentProperties(agents, username, {
                 status: AgentStatus.IDLE,
             });
@@ -215,58 +309,26 @@ export const startAgent = async (
     }
 };
 
+const notActive = (username: string): IMessage => ({
+    code: 1,
+    message: `Agent ${username} is not active.`,
+});
+
 export const startFollowing = async (
     agents: Record<string, IAgent>,
     username: string,
     required: number
-) => {
-    const { browser, status } = agents[username];
-    if (status === AgentStatus.IDLE) {
-        let followed = 0;
-        try {
-            const [page] = await browser.pages();
-            setAgentProperties(agents, username, {
-                status: AgentStatus.FOLLOWING,
-            });
-            while (followed < required) {
-                await page.goto("https://instagram.com");
-                await page.waitForXPath('//a[contains(@href, "liked_by")]');
-                const [likes] = await page.$x(
-                    '//a[contains(@href, "liked_by")]'
-                );
-                await (likes as ElementHandle<Element>).click();
-                await sleep(3);
-                const followButtons = await page.$x('//div[text()="Follow"]');
-                for (
-                    let buttonIndex = 0;
-                    buttonIndex < followButtons.length;
-                    buttonIndex++
-                ) {
-                    if (followed === required) return;
-                    await followButtons[buttonIndex].evaluate((b) =>
-                        (b as any).click()
-                    );
-                    await sleep(randomIntegerBetween(10, 15));
-                    followed++;
-                }
-            }
-        } catch (e) {
-            console.log(e);
-        } finally {
-            setAgentProperties(agents, username, {
-                status: AgentStatus.IDLE,
-            });
-            return {
-                code: 0,
-                message: `Successfully followed ${followed}/${required}.`,
-            };
-        }
-    } else {
-        return {
-            code: 1,
-            message: `Agent ${username} is not idle.`,
-        };
-    }
+): Promise<IMessage> => {
+    if (!(username in agents)) return notActive(username);
+    const result = await runGoal(
+        agents,
+        username,
+        `Follow ${required} accounts, one at a time, from the "liked by" lists of posts in the home feed. ` +
+            `Skip accounts already followed. Wait 10 to 15 seconds between follows. ` +
+            `In done, say how many you followed.`,
+        Math.max(40, required * 8)
+    );
+    return { code: result.code, message: result.message };
 };
 
 export const postImages = async (
@@ -276,133 +338,43 @@ export const postImages = async (
     imagesPerPostHigh: number,
     caption?: string
 ): Promise<IMessage> => {
-    try {
-        if (!(username in agents)) {
-            return {
-                code: 1,
-                message: `Agent ${username} is not active.`,
-            };
+    if (!(username in agents)) return notActive(username);
+    const account = await findAccount({ username });
+    if (account === null) return { code: 1, message: "Account not found." };
+    fs.mkdirSync(IMAGES_DIR, { recursive: true });
+    const count = randomIntegerBetween(imagesPerPostLow, imagesPerPostHigh);
+    const imageNames = account.images
+        .filter((image) => !image.posted)
+        .map((image) => image.name)
+        .slice(0, Math.min(10, count));
+    if (imageNames.length <= 0) return { code: 0, message: "No images found." };
+    const imagePaths: string[] = [];
+    for (const imageName of imageNames) {
+        const storePath = path.join(IMAGES_DIR, imageName + ".jpg");
+        const imageBuffer = await getImage(imageName);
+        if (imageBuffer) {
+            fs.writeFileSync(storePath, imageBuffer);
+            imagePaths.push(storePath);
         }
-    } catch (e) {
-        return {
-            code: 1,
-            message: `Agent ${username} is not active. ${e}`,
-        };
     }
-    const { browser, status, headless } = agents[username];
-    if (status === AgentStatus.IDLE) {
-        try {
-            const [page] = await browser.pages();
-
-            await page.goto("https://instagram.com");
-            setAgentProperties(agents, username, {
-                status: AgentStatus.POSTING,
-            });
-            const account = await findAccount({
-                username,
-            });
-            if (account === null) {
-                return {
-                    code: 1,
-                    message: `Account not found.`,
-                };
-            }
-            fs.mkdirSync(IMAGES_DIR, { recursive: true });
-            const count = randomIntegerBetween(
-                imagesPerPostLow,
-                imagesPerPostHigh
-            );
-            const imageNames = account.images
-                .filter((image) => !image.posted)
-                .map((image) => image.name)
-                .slice(0, Math.min(10, count));
-            if (imageNames.length <= 0) {
-                return {
-                    code: 0,
-                    message: `No images found.`,
-                };
-            }
-            console.log("Trying to post", imageNames);
-            const imagePaths = [];
-            for (const imageName of imageNames) {
-                const storePath = path.join(IMAGES_DIR, imageName + ".jpg");
-                const imageBuffer = await getImage(imageName);
-                if (imageBuffer) {
-                    fs.writeFileSync(storePath, imageBuffer);
-                    imagePaths.push(storePath);
-                }
-            }
-            await page.goto("https://instagram.com");
-            await page.waitForSelector('svg[aria-label="New post"]');
-            await page.click('svg[aria-label="New post"]');
-            await page.waitForSelector('svg[aria-label="Post"]');
-            await page.click('svg[aria-label="Post"]');
-            await page.waitForXPath(
-                "//button[contains(translate(., 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz'), 'select from computer')]"
-            );
-            const [fileButton] = await page.$x(
-                "//button[contains(translate(., 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz'), 'select from computer')]"
-            );
-            const [fileChooser] = await Promise.all([
-                page.waitForFileChooser(),
-                (fileButton as any).click(),
-            ]);
-            await fileChooser.accept(imagePaths);
-            await page.waitForXPath('//*[text()="Next"]');
-            const [nextButton1] = await page.$x('//*[text()="Next"]');
-            await (nextButton1 as any).click();
-            await page.waitForXPath('//*[text()="Next"]');
-            const [nextButton2] = await page.$x('//*[text()="Next"]');
-            await (nextButton2 as any).click();
-            await page.waitForSelector("div[aria-label='Write a caption...'");
-            await page.type(
-                "div[aria-label='Write a caption...'",
-                caption ? caption : await generateCaption(imagePaths.length > 1)
-            );
-            if (account.hashtags) {
-                await page.type(
-                    "div[aria-label='Write a caption...'",
-                    `\n\n\n\n\n${account.hashtags}`
-                );
-            }
-            await page.waitForXPath('//*[text()="Share"]');
-            const [shareButton] = await page.$x('//*[text()="Share"]');
-            await (shareButton as any).click();
-            await page.waitForXPath('//*[text()="Post shared"]');
-            await page.click('svg[aria-label="Close"]');
-            await editAccount(username, {
-                images: account.images.map((image) => {
-                    if (
-                        imageNames.findIndex((name) => name === image.name) ===
-                        -1
-                    ) {
-                        return image;
-                    } else {
-                        return { ...image, posted: true };
-                    }
-                }),
-            });
-            return {
-                code: 0,
-                message: `Successfully posted the images.`,
-            };
-        } catch (e) {
-            console.log(`Error while posting images from ${username}. ${e}`);
-            return {
-                code: 1,
-                message: `Unable to post. ${e}`,
-            };
-        } finally {
-            setAgentProperties(agents, username, {
-                status: AgentStatus.IDLE,
-            });
-        }
-    } else {
-        return {
-            code: 1,
-            message: `Agent ${username} is not idle.`,
-        };
+    const text =
+        (caption ? caption : await generateCaption(imagePaths.length > 1)) +
+        (account.hashtags ? `\n\n\n\n\n${account.hashtags}` : "");
+    const result = await runGoal(
+        agents,
+        username,
+        `Create a new Instagram post (a regular post, not a reel or story) with these ${imagePaths.length} image(s), in this order: ${JSON.stringify(imagePaths)}. ` +
+            `Keep the default crop and no filters. Use exactly this caption: ${JSON.stringify(text)}. ` +
+            `Share it, and call done only once Instagram confirms it was shared.`
+    );
+    if (result.status === "done") {
+        await editAccount(username, {
+            images: account.images.map((image) =>
+                imageNames.includes(image.name) ? { ...image, posted: true } : image
+            ),
+        });
     }
+    return { code: result.code, message: result.message };
 };
 
 export const postVideo = async (
@@ -410,117 +382,33 @@ export const postVideo = async (
     username: string,
     caption?: string
 ): Promise<IMessage> => {
-    try {
-        if (!(username in agents)) {
-            return {
-                code: 1,
-                message: `Agent ${username} is not active.`,
-            };
-        }
-    } catch (e) {
-        return {
-            code: 1,
-            message: `Agent ${username} is not active. ${e}`,
-        };
+    if (!(username in agents)) return notActive(username);
+    const account = await findAccount({ username });
+    if (account === null) return { code: 1, message: "Account not found." };
+    const userVideosDir = path.join(VIDEOS_DIR, username);
+    fs.mkdirSync(userVideosDir, { recursive: true });
+    const videos = fs
+        .readdirSync(userVideosDir)
+        .filter((name) => !account.videos.includes(name))
+        .map((name) => path.join(userVideosDir, name))
+        .slice(0, 1);
+    if (videos.length <= 0) return { code: 0, message: "No videos found." };
+    const text =
+        (caption ? caption : `Follow @${account.username}`) +
+        (account.hashtags ? `\n\n\n\n\n${account.hashtags}` : "");
+    const result = await runGoal(
+        agents,
+        username,
+        `Post this video as a reel: ${videos[0]}. Keep the default crop and cover. ` +
+            `Use exactly this caption: ${JSON.stringify(text)}. ` +
+            `Share it, and call done only once Instagram confirms it was shared.`
+    );
+    if (result.status === "done") {
+        await editAccount(username, {
+            videos: [...account.videos, ...videos.map((v) => path.basename(v))],
+        });
     }
-    const { browser, status } = agents[username];
-    const [page] = await browser.pages();
-    if (status === AgentStatus.IDLE) {
-        try {
-            setAgentProperties(agents, username, {
-                status: AgentStatus.POSTING,
-            });
-            const account = await findAccount({
-                username,
-            });
-            if (account === null) {
-                return {
-                    code: 1,
-                    message: `Account not found.`,
-                };
-            }
-            await page.goto("https://instagram.com");
-            await page.waitForSelector('svg[aria-label="New post"]');
-            await page.click('svg[aria-label="New post"]');
-            await page.waitForXPath(
-                "//button[contains(translate(., 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz'), 'select from computer')]"
-            );
-            const [fileButton] = await page.$x(
-                "//button[contains(translate(., 'ABCDEFGHIJKLMNOPQRSTUVWXYZ', 'abcdefghijklmnopqrstuvwxyz'), 'select from computer')]"
-            );
-            const [fileChooser] = await Promise.all([
-                page.waitForFileChooser(),
-                (fileButton as any).click(),
-            ]);
-            const userVideosDir = path.join(VIDEOS_DIR, username);
-            const videos = fs
-                .readdirSync(userVideosDir)
-                .filter(
-                    (name) =>
-                        account.videos.findIndex((video) => video === name) ===
-                        -1
-                )
-                .map((name) => path.join(userVideosDir, name))
-                .slice(0, 1);
-            if (videos.length <= 0) {
-                return {
-                    code: 0,
-                    message: `No videos found.`,
-                };
-            }
-            await fileChooser.accept(videos);
-            await page.waitForXPath('//*[text()="Next"]');
-            const [nextButton1] = await page.$x('//*[text()="Next"]');
-            await (nextButton1 as any).click();
-            await sleep(3);
-            await page.waitForXPath('//*[text()="Next"]');
-            const [nextButton2] = await page.$x('//*[text()="Next"]');
-            await (nextButton2 as any).click();
-            await sleep(3);
-            await page.waitForSelector("div[aria-label='Write a caption...'");
-            await page.type(
-                "div[aria-label='Write a caption...'",
-                caption ? caption : `Follow @${account.username}`
-            );
-            if (account.hashtags) {
-                await page.type(
-                    "div[aria-label='Write a caption...'",
-                    `\n\n\n\n\n${account.hashtags}`
-                );
-            }
-            await page.waitForXPath('//*[text()="Share"]');
-            const [shareButton] = await page.$x('//*[text()="Share"]');
-            await (shareButton as any).click();
-            await page.waitForXPath('//*[text()="Post shared"');
-            await page.click('svg[aria-label="Close"]');
-            await editAccount(username, {
-                videos: [
-                    ...account.videos,
-                    ...videos.map((videoPath) => path.basename(videoPath)),
-                ],
-            });
-            return {
-                code: 0,
-                message: `Successfully posted the video.`,
-            };
-        } catch (e) {
-            console.log(e);
-            await page.screenshot({ path: "testresult.png", fullPage: true });
-            return {
-                code: 1,
-                message: `Unable to post. ${e}`,
-            };
-        } finally {
-            setAgentProperties(agents, username, {
-                status: AgentStatus.IDLE,
-            });
-        }
-    } else {
-        return {
-            code: 1,
-            message: `Agent ${username} is not idle.`,
-        };
-    }
+    return { code: result.code, message: result.message };
 };
 
 export const scrapePosts = async (
@@ -564,14 +452,18 @@ export const scrapePosts = async (
             setAgentProperties(agents, username, {
                 status: AgentStatus.SCRAPING,
             });
-            const [page] = await browser.pages();
+            const { page } = agents[username];
             await page.goto("https://instagram.com");
             await sleep(5);
             const posts = await page.$$("article");
             logger.info("Posts found - ", posts.length);
             for (const post of posts) {
-                const followButton = await post.$("div::-p-text(Follow)");
-                const sponsoredSpan = await post.$("span::-p-text(Sponsored)");
+                const followButton = await post.$(
+                    'xpath=.//div[contains(text(), "Follow")]'
+                );
+                const sponsoredSpan = await post.$(
+                    'xpath=.//span[contains(text(), "Sponsored")]'
+                );
                 if (followButton === null && sponsoredSpan === null) {
                     logger.info("Looking for video...");
                     try {
@@ -597,6 +489,7 @@ export const scrapePosts = async (
                         logger.info("Video not found. Looking for image...");
                         try {
                             const [, image] = await post.$$("img");
+                            if (!image) throw new Error("No image found.");
                             const imageUrl = await image.evaluate((tag) =>
                                 tag.getAttribute("src")
                             );

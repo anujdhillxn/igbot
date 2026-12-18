@@ -1,7 +1,5 @@
-FROM ghcr.io/puppeteer/puppeteer:20.9.0
-
-ENV PUPPETEER_SKIP_CHROMIUM_DOWNLOAD=true \
-    PUPPETEER_EXECUTABLE_PATH=/usr/bin/google-chrome-stable
+FROM mcr.microsoft.com/playwright:v1.49.1-jammy
+RUN npx -y playwright@1.49.1 install --with-deps chrome
 
 WORKDIR /usr/src/app
 

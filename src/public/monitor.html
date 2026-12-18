@@ -1,0 +1,66 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>igbot monitor</title>
+<style>
+  body { margin: 0; background: #111; color: #ddd; font: 14px system-ui, sans-serif; }
+  header { padding: 8px 12px; display: flex; gap: 12px; align-items: center; }
+  #status { color: #8c8; }
+  #screen { display: block; max-width: 100vw; max-height: calc(100vh - 44px); object-fit: fill; margin: 0 auto; cursor: crosshair; outline: none; }
+</style>
+</head>
+<body>
+<header><b id="user"></b><span id="status">connecting…</span><span>Click the picture, then type to send keys.</span></header>
+<img id="screen" tabindex="0" alt="">
+<script>
+  const user = location.pathname.split("/").pop();
+  document.getElementById("user").textContent = user;
+  const status = document.getElementById("status");
+  const img = document.getElementById("screen");
+  const proto = location.protocol === "https:" ? "wss" : "ws";
+  const ws = new WebSocket(`${proto}://${location.host}/monitor/${user}`);
+  // Size the agent's page to the space this viewer has, and follow window resizes.
+  const header = document.querySelector("header");
+  const fit = () => send({ type: "resize", width: window.innerWidth, height: window.innerHeight - header.offsetHeight });
+  let resizeTimer;
+  window.addEventListener("resize", () => { clearTimeout(resizeTimer); resizeTimer = setTimeout(fit, 300); });
+  ws.onopen = () => (status.textContent = "live");
+  // The first frame means the server is listening; send our size then.
+  let fitted = false;
+  ws.addEventListener("message", () => { if (!fitted) { fitted = true; fit(); } });
+  ws.onclose = () => (status.textContent = "disconnected (is the agent running?)");
+  // Each frame comes with the page's size; show it at that shape.
+  let pageW = 0, pageH = 0;
+  ws.onmessage = (e) => {
+    const f = JSON.parse(e.data);
+    pageW = f.width; pageH = f.height;
+    img.style.aspectRatio = `${pageW} / ${pageH}`;
+    img.src = "data:image/jpeg;base64," + f.data;
+  };
+  const send = (m) => ws.readyState === 1 && ws.send(JSON.stringify(m));
+  // Map a point on the shown image to the page's own coordinates.
+  const at = (e) => {
+    const r = img.getBoundingClientRect();
+    return { x: (e.clientX - r.left) * ((pageW || img.naturalWidth) / r.width),
+             y: (e.clientY - r.top) * ((pageH || img.naturalHeight) / r.height) };
+  };
+  img.addEventListener("click", (e) => { img.focus(); send({ type: "click", ...at(e) }); });
+  // Send the latest position once per display frame, not every raw event.
+  let pending = null;
+  img.addEventListener("mousemove", (e) => {
+    const first = pending === null;
+    pending = at(e);
+    if (first) requestAnimationFrame(() => { send({ type: "move", ...pending }); pending = null; });
+  });
+  img.addEventListener("wheel", (e) => { e.preventDefault(); send({ type: "scroll", x: e.deltaX, y: e.deltaY }); }, { passive: false });
+  img.addEventListener("keydown", (e) => {
+    e.preventDefault();
+    if (e.key.length === 1 && !e.ctrlKey && !e.metaKey) send({ type: "text", text: e.key });
+    else send({ type: "key", key: e.key });
+  });
+  img.addEventListener("paste", (e) => send({ type: "text", text: e.clipboardData.getData("text") }));
+</script>
+</body>
+</html>

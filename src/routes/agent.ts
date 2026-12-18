@@ -11,6 +11,8 @@ import {
     stopAgent,
 } from "../services/agent";
 import { findAccount } from "../services/account";
+import { act, observe } from "../services/browserTools";
+import { runGoal } from "../services/goalAgent";
 
 const router = express.Router();
 
@@ -19,8 +21,11 @@ router.get("/status/:username", async (req: Request, res: Response) => {
         if (!req.app.locals.agents[req.params.username]) {
             return res.status(404).json({ message: "Agent not running." });
         }
+        const { browser, context, page, ...agent } =
+            req.app.locals.agents[req.params.username];
         return res.status(200).json({
-            ...req.app.locals.agents[req.params.username],
+            ...agent,
+            url: page.url(),
             jobs: req.app.locals.agents[req.params.username].jobs.map((job) => {
                 return {
                     id: job.id,
@@ -51,11 +56,54 @@ router.post("/start", async (req: Request, res: Response) => {
         const { message } = await startAgent(
             req.app.locals.agents,
             req.body.username,
-            req.body.headless,
-            req.body.width,
-            req.body.height
+            req.body.headless === true,
+            req.body.width || 1280,
+            req.body.height || 900
         );
         res.status(200).json(message);
+    } catch (err: any) {
+        res.status(500).json({ message: err.message });
+    }
+});
+
+// Body: { username, goal, maxTurns? }. Claude drives the agent's browser toward the goal.
+router.post("/goal", async (req: Request, res: Response) => {
+    try {
+        res.status(200).json(
+            await runGoal(
+                req.app.locals.agents,
+                req.body.username,
+                req.body.goal,
+                req.body.maxTurns
+            )
+        );
+    } catch (err: any) {
+        res.status(500).json({ message: err.message });
+    }
+});
+
+// The browser as tools for an outside model: look at the page, then act on it.
+router.get("/observe/:username", async (req: Request, res: Response) => {
+    try {
+        res.status(200).json(
+            await observe(req.app.locals.agents, req.params.username)
+        );
+    } catch (err: any) {
+        res.status(500).json({ message: err.message });
+    }
+});
+
+// Body: { username, action, input }, e.g. { action: "click", input: { id: 4 } }.
+router.post("/act", async (req: Request, res: Response) => {
+    try {
+        res.status(200).json(
+            await act(
+                req.app.locals.agents,
+                req.body.username,
+                req.body.action,
+                req.body.input
+            )
+        );
     } catch (err: any) {
         res.status(500).json({ message: err.message });
     }

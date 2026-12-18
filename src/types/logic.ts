@@ -1,4 +1,4 @@
-import * as puppeteer from "puppeteer";
+import { Browser, BrowserContext, Page } from "playwright";
 import * as ws from "ws";
 import * as http from "http";
 declare global {
@@ -12,7 +12,9 @@ declare global {
 }
 
 export interface IAgent {
-    browser: puppeteer.Browser;
+    browser: Browser;
+    context: BrowserContext;
+    page: Page;
     status: AgentStatus;
     headless: boolean;
     jobs: IJob[];
@@ -40,6 +42,8 @@ export enum AgentStatus {
     IDLE = "IDLE",
     ERROR = "ERROR",
     STARTING = "STARTING",
+    NEEDS_HUMAN = "NEEDS_HUMAN",
+    GOAL = "GOAL",
 }
 
 export interface IMessage {
