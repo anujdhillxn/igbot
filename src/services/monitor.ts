@@ -16,7 +16,7 @@ export const startMonitorServer = (
         const { pathname } = new URL(req.url || "", "http://localhost");
         const username = decodeURIComponent(pathname.split("/").pop() || "");
         const agent = agents[username];
-        if (!agent) return ws.close(1008, "Agent not running");
+        if (!agent || agent.page.isClosed()) return ws.close(1008, "Agent not running");
         watch(agent.page, ws);
     });
 };
@@ -36,7 +36,7 @@ const watch = (page: Page, ws: WebSocket) => {
         if (!Number.isFinite(width) || !Number.isFinite(height)) return Promise.resolve();
         const w = Math.round(Math.min(2560, Math.max(320, width)));
         const h = Math.round(Math.min(1600, Math.max(400, height)));
-        const scale = Number.isFinite(dpr) ? Math.min(3, Math.max(1, dpr)) : 1;
+        const scale = Number.isFinite(dpr) ? Math.min(2, Math.max(1, dpr)) : 1;
         resizing = resizing.then(async () => {
             if (!open) return;
             cssSize = { width: w, height: h };
@@ -100,9 +100,11 @@ const watch = (page: Page, ws: WebSocket) => {
                     data = shot.toString("base64");
                 }
                 const size = cssSize || page.viewportSize();
+                let url = "";
+                try { url = page.url(); } catch (_e) {}
                 if (open && ws.readyState === WebSocket.OPEN && data !== lastFrame && size) {
                     lastFrame = data;
-                    ws.send(JSON.stringify({ data, mime: "image/png", width: size.width, height: size.height }));
+                    ws.send(JSON.stringify({ data, mime: "image/png", width: size.width, height: size.height, url }));
                 }
             } catch (_e) {
                 // Page busy or navigating; try again on the next tick.

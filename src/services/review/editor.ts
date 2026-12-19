@@ -6,13 +6,14 @@ import * as store from './store';
 import { fingerprint } from './fingerprint';
 import * as settings from '../accountSettings';
 import { modelOptions } from '../models';
-import { Geo, frames as videoFrames, render as renderVideo } from './video';
+import { Geo, TimedLayer, frameAt, frames as videoFrames, render as renderVideo } from './video';
 
 // Modified versions are made by Claude: it looks at the meme and edits it with
 // these tools (cover text with plain boxes, draw text in a matching style, crop,
 // add a caption band), checking each step, then saves. It can't generate pictures.
 
 export type Box = { left: number; top: number; width: number; height: number };
+export interface TimeRange { from?: number; to?: number }
 export interface TextStyle {
     font?: string; weight?: number; size?: number; fill?: string; stroke?: string; strokeWidth?: number;
     align?: 'left' | 'center' | 'right'; valign?: 'top' | 'middle' | 'bottom'; uppercase?: boolean; italic?: boolean; lineHeight?: number;
@@ -31,67 +32,139 @@ export const FONTS = (() => {
 const escapeXml = (s: string) => s.replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&apos;' }[c]!));
 const color = (c: string | undefined, fallback: string) => c && /^(#[0-9a-fA-F]{3,8}|[a-z]+|rgba?\([\d\s.,%]+\))$/.test(c) ? c : fallback;
 
-// An edit's state: the edited image, plus what was done to it kept apart so it can be
-// replayed on every frame of a reel: the painted layer (boxes, text, bands; transparent
-// elsewhere, same size as the image) and the crops and bands, in order.
-interface State { image: Buffer; layer: Buffer; geo: Geo[] }
+// An edit's state: painted layers (whole-reel or time-ranged, transparent elsewhere,
+// same size as the current canvas) and the crops and bands, in order.
+interface State { width: number; height: number; layers: TimedLayer[]; geo: Geo[] }
 const clear = (width: number, height: number) => sharp({ create: { width, height, channels: 4, background: { r: 0, g: 0, b: 0, alpha: 0 } } }).png().toBuffer();
+const activeAt = (layer: TimedLayer, seconds?: number) => {
+    if (layer.from === undefined && layer.to === undefined) return true;
+    if (seconds === undefined) return false;
+    return (layer.from === undefined || seconds >= layer.from - 1e-4) && (layer.to === undefined || seconds <= layer.to + 1e-4);
+};
 
 export class EditSession {
     private history: State[] = [];
     private state: State;
-    // For a reel: the file, and frames from across it to check the edit against.
-    private constructor(private start: State, readonly video?: { file: string; frames: Buffer[]; seconds: number[] }) { this.state = start; }
+    // For a reel: the file, duration, base frame timestamp, and sample frames to check edits against.
+    private constructor(
+        private startImage: Buffer,
+        private start: State,
+        readonly video?: { file: string; baseSeconds: number; duration: number; frames: Buffer[]; seconds: number[]; cache: Map<string, Buffer> },
+    ) { this.state = start; }
 
     private static async begin(png: Buffer, video?: EditSession['video']) {
         const m = await sharp(png).metadata();
-        return new EditSession({ image: png, layer: await clear(m.width!, m.height!), geo: [] }, video);
+        const width = m.width!, height = m.height!;
+        return new EditSession(png, { width, height, layers: [{ image: await clear(width, height) }], geo: [] }, video);
     }
     static async open(file: string) { return EditSession.begin(await sharp(file).rotate().png().toBuffer()); }
     static async fromBuffer(bytes: Buffer) { return EditSession.begin(await sharp(bytes).png().toBuffer()); }
-    // A reel: Claude edits one frame; save() applies the same edit to all of them.
+    // A reel: edits can target the whole reel or specific [from, to] second windows.
     static async openVideo(file: string) {
         const f = await videoFrames(file);
-        return EditSession.begin(await sharp(f.base).png().toBuffer(), { file, frames: f.samples, seconds: f.seconds });
+        const base = await sharp(f.base).png().toBuffer();
+        const cache = new Map<string, Buffer>();
+        cache.set(f.baseSeconds.toFixed(2), base);
+        f.seconds.forEach((sec, i) => cache.set(sec.toFixed(2), f.samples[i]));
+        return EditSession.begin(base, { file, baseSeconds: f.baseSeconds, duration: f.duration, frames: f.samples, seconds: f.seconds, cache });
     }
 
-    private get current() { return this.state.image; }
-    async size() { const m = await sharp(this.current).metadata(); return { width: m.width!, height: m.height! }; }
-    private async commit(image: Buffer, layer: Buffer, geo = this.state.geo) {
-        this.history.push(this.state);
-        this.state = { image: await sharp(image).png().toBuffer(), layer: await sharp(layer).png().toBuffer(), geo };
+    async size() { return { width: this.state.width, height: this.state.height }; }
+    private clampTime(seconds: number) {
+        if (!this.video) throw new Error('Timestamps are only for reels');
+        if (!Number.isFinite(seconds) || seconds < 0) throw new Error('Timestamp must be a non-negative number of seconds');
+        return Math.min(seconds, Math.max(0, this.video.duration - 0.05));
     }
-    // Paints onto the image and the layer alike.
-    private async paint(input: Buffer, left: number, top: number) {
+    private normalizeRange(range?: TimeRange): TimeRange | undefined {
+        if (!range || (range.from === undefined && range.to === undefined)) return undefined;
+        if (!this.video) throw new Error('Time ranges (from/to) are only for reels');
+        const from = range.from !== undefined ? Math.max(0, range.from) : undefined;
+        const to = range.to !== undefined ? Math.max(0, range.to) : undefined;
+        if (from !== undefined && !Number.isFinite(from)) throw new Error('Invalid start time (from)');
+        if (to !== undefined && !Number.isFinite(to)) throw new Error('Invalid end time (to)');
+        if (from !== undefined && to !== undefined && to <= from) throw new Error('End time (to) must be greater than start time (from)');
+        return { from, to };
+    }
+    sampleTimeFor(range?: TimeRange): number | undefined {
+        if (!this.video) return undefined;
+        if (!range || (range.from === undefined && range.to === undefined)) return this.video.baseSeconds;
+        const lo = range.from ?? 0;
+        const hi = range.to ?? this.video.duration;
+        return this.clampTime((lo + hi) / 2);
+    }
+    private async frameAtCached(seconds: number): Promise<Buffer> {
+        if (!this.video) throw new Error('This is a picture, not a reel');
+        const clamped = this.clampTime(seconds);
+        const k = clamped.toFixed(2);
+        const hit = this.video.cache.get(k);
+        if (hit) return hit;
+        const raw = await frameAt(this.video.file, clamped);
+        this.video.cache.set(k, raw);
+        return raw;
+    }
+    private commit(next: State) {
+        this.history.push(this.state);
+        this.state = next;
+    }
+    // Paints onto the matching layer (coalescing consecutive calls with the same [from, to]).
+    private async paint(input: Buffer, left: number, top: number, range?: TimeRange) {
+        const norm = this.normalizeRange(range);
+        const from = norm?.from, to = norm?.to;
         const over = [{ input, left, top }];
-        await this.commit(await sharp(this.current).composite(over).png().toBuffer(), await sharp(this.state.layer).composite(over).png().toBuffer());
+        const layers = [...this.state.layers];
+        const last = layers[layers.length - 1];
+        if (last && last.from === from && last.to === to) {
+            layers[layers.length - 1] = { ...last, image: await sharp(last.image).composite(over).png().toBuffer() };
+        } else {
+            const base = await clear(this.state.width, this.state.height);
+            layers.push({ from, to, image: await sharp(base).composite(over).png().toBuffer() });
+        }
+        this.commit({ ...this.state, layers });
     }
     undo() { if (!this.history.length) throw new Error('Nothing to undo'); this.state = this.history.pop()!; }
     reset() { this.history.push(this.state); this.state = this.start; }
-    jpeg() { return sharp(this.current).flatten({ background: '#fff' }).jpeg({ quality: 95 }).toBuffer(); }
+    async jpeg() {
+        if (!this.video) return sharp(await this.onFrame(this.startImage)).flatten({ background: '#fff' }).jpeg({ quality: 95 }).toBuffer();
+        const timed = this.state.layers.find(l => l.from !== undefined || l.to !== undefined);
+        const at = timed && !activeAt(timed, this.video.baseSeconds)
+            ? this.sampleTimeFor({ from: timed.from, to: timed.to })!
+            : this.video.baseSeconds;
+        const raw = await this.frameAtCached(at);
+        return sharp(await this.onFrame(raw, at)).flatten({ background: '#fff' }).jpeg({ quality: 95 }).toBuffer();
+    }
 
-    // The current edit applied to one frame of the reel.
-    private async onFrame(frame: Buffer) {
+    // The current edit applied to one frame of the reel (or the image).
+    private async onFrame(frame: Buffer, seconds?: number) {
         let img = await sharp(frame).png().toBuffer();
         for (const g of this.state.geo) img = await (g.op === 'crop' ? sharp(img).extract(g.box)
             : sharp(img).extend({ top: g.where === 'top' ? g.height : 0, bottom: g.where === 'bottom' ? g.height : 0, left: 0, right: 0, background: '#000000' })).png().toBuffer();
-        return sharp(img).composite([{ input: this.state.layer }]).png().toBuffer();
+        const active = this.state.layers.filter(l => activeAt(l, seconds)).map(l => ({ input: l.image }));
+        return active.length ? sharp(img).composite(active).png().toBuffer() : img;
     }
-    // The edit on frames from across the reel, side by side, to check that the text it
-    // replaces stays put and stays covered.
-    async viewFrames() {
+    // The edit on frames from across the reel (or custom timestamps), side by side.
+    async viewFrames(times?: number[]) {
         if (!this.video) throw new Error('This is a picture, not a reel');
-        const tiles = await Promise.all(this.video.frames.map(async f => sharp(await this.onFrame(f)).resize({ height: 640 }).png().toBuffer({ resolveWithObject: true })));
+        let seconds: number[];
+        let rawFrames: Buffer[];
+        if (times && times.length) {
+            if (times.length > 8) throw new Error('Request at most 8 timestamps at a time');
+            seconds = times.map(t => this.clampTime(t));
+            rawFrames = await Promise.all(seconds.map(t => this.frameAtCached(t)));
+        } else {
+            seconds = this.video.seconds;
+            rawFrames = this.video.frames;
+        }
+        const tiles = await Promise.all(rawFrames.map(async (f, i) => sharp(await this.onFrame(f, seconds[i])).resize({ height: 640 }).png().toBuffer({ resolveWithObject: true })));
         const gap = 12, width = tiles.reduce((w, t) => w + t.info.width + gap, -gap);
         let left = 0;
         const composite = tiles.map(t => { const c = { input: t.data, left, top: 0 }; left += t.info.width + gap; return c; });
         const jpeg = await sharp({ create: { width, height: 640, channels: 3, background: '#808080' } }).composite(composite).jpeg({ quality: 80 }).toBuffer();
-        return { jpeg, seconds: this.video.seconds };
+        return { jpeg, seconds };
     }
-    // The finished reel: the same crops, bands, boxes and text on every frame, audio unchanged.
+    // The finished reel: crops, bands, and whole-reel or time-ranged layers, audio unchanged.
     async renderVideo() {
         if (!this.video) throw new Error('This is a picture, not a reel');
-        return renderVideo(this.video.file, this.state.geo, this.state.layer);
+        return renderVideo(this.video.file, this.state.geo, this.state.layers);
     }
 
     private async clamp(box: Box): Promise<Box> {
@@ -102,10 +175,20 @@ export class EditSession {
     }
 
     // The image for Claude, optionally with a labelled pixel grid to read coordinates from.
-    async view(grid = false, which: 'current' | 'original' = 'current') {
-        const src = which === 'original' ? this.start.image : this.current;
-        const { width: W, height: H } = await sharp(src).metadata() as { width: number; height: number };
-        let img = sharp(src).flatten({ background: '#fff' });
+    // For reels, `at` picks any timestamp in seconds (defaults to baseSeconds).
+    async view(grid = false, which: 'current' | 'original' = 'current', at?: number) {
+        let rendered: Buffer;
+        let shownAt: number | undefined;
+        if (this.video) {
+            shownAt = at !== undefined ? this.clampTime(at) : this.video.baseSeconds;
+            const raw = await this.frameAtCached(shownAt);
+            rendered = which === 'original' ? raw : await this.onFrame(raw, shownAt);
+        } else {
+            if (at !== undefined) throw new Error('Timestamps (at) are only for reels');
+            rendered = which === 'original' ? this.startImage : await this.onFrame(this.startImage);
+        }
+        const { width: W, height: H } = await sharp(rendered).metadata() as { width: number; height: number };
+        let img = sharp(rendered).flatten({ background: '#fff' });
         if (grid) {
             const step = Math.max(W, H) > 1600 ? 200 : 100, lines: string[] = [];
             for (let x = step; x < W; x += step) lines.push(`<line x1="${x}" y1="0" x2="${x}" y2="${H}"/><text x="${x + 3}" y="14">${x}</text>`);
@@ -113,21 +196,24 @@ export class EditSession {
             const svg = `<svg width="${W}" height="${H}"><g stroke="#ff00ff" stroke-opacity=".55" stroke-width="1" fill="#ff00ff" font-size="13" font-family="DejaVu Sans">${lines.join('')}</g></svg>`;
             img = sharp(await img.composite([{ input: Buffer.from(svg) }]).png().toBuffer());
         }
-        return { width: W, height: H, jpeg: await img.jpeg({ quality: 85 }).toBuffer() };
+        return { width: W, height: H, jpeg: await img.jpeg({ quality: 85 }).toBuffer(), at: shownAt };
     }
 
     // A plain box over old text. "auto" takes the most common colour just outside
     // the box, so it blends into a plain background.
-    async fill(rawBox: Box, fillColor: string) {
+    async fill(rawBox: Box, fillColor: string, range?: TimeRange) {
         const box = await this.clamp(rawBox);
-        const paint = fillColor === 'auto' ? await this.surroundingColour(box) : color(fillColor, '#ffffff');
+        const norm = this.normalizeRange(range);
+        const paint = fillColor === 'auto' ? await this.surroundingColour(box, this.sampleTimeFor(norm)) : color(fillColor, '#ffffff');
         const svg = `<svg width="${box.width}" height="${box.height}"><rect width="100%" height="100%" fill="${paint}"/></svg>`;
-        await this.paint(await sharp(Buffer.from(svg)).png().toBuffer(), box.left, box.top);
+        await this.paint(await sharp(Buffer.from(svg)).png().toBuffer(), box.left, box.top, norm);
     }
 
-    private async surroundingColour(box: Box) {
+    private async surroundingColour(box: Box, at?: number) {
         const ring = await this.clamp({ left: box.left - 6, top: box.top - 6, width: box.width + 12, height: box.height + 12 });
-        const { data, info } = await sharp(this.current).extract(ring).removeAlpha().raw().toBuffer({ resolveWithObject: true });
+        const raw = this.video ? await this.frameAtCached(at ?? this.video.baseSeconds) : this.startImage;
+        const base = await this.onFrame(raw, at);
+        const { data, info } = await sharp(base).extract(ring).removeAlpha().raw().toBuffer({ resolveWithObject: true });
         const counts = new Map<number, number>(); let best = 0, bestKey = 0xffffff;
         for (let y = 0; y < info.height; y++) for (let x = 0; x < info.width; x++) {
             const gx = ring.left + x, gy = ring.top + y;
@@ -164,8 +250,9 @@ export class EditSession {
 
     // Draws text inside a box. Without a size, the largest size that fits is used;
     // lines come from "\n" in the text, otherwise words are wrapped to fit best.
-    async drawText(text: string, rawBox: Box, style: TextStyle = {}) {
+    async drawText(text: string, rawBox: Box, style: TextStyle = {}, range?: TimeRange) {
         if (!text.trim()) throw new Error('No text to draw');
+        const norm = this.normalizeRange(range);
         const box = await this.clamp(rawBox), t = style.uppercase ? text.toUpperCase() : text;
         const words = t.split(/\s+/).filter(Boolean);
         const layouts: string[][] = t.includes('\n') ? [t.split('\n')] : [1, 2, 3, 4].filter(n => n <= words.length).map(n => wrap(words, n));
@@ -181,20 +268,26 @@ export class EditSession {
         const top = box.top + (style.valign === 'top' ? 0 : style.valign === 'bottom' ? box.height - r.height : Math.round((box.height - r.height) / 2));
         const { width: W, height: H } = await this.size();
         const png = await sharp(r.png).extract({ left: Math.max(0, -left), top: Math.max(0, -top), width: Math.min(r.width, W - Math.max(0, left)) - Math.max(0, -left), height: Math.min(r.height, H - Math.max(0, top)) - Math.max(0, -top) }).toBuffer();
-        await this.paint(png, Math.max(0, left), Math.max(0, top));
+        await this.paint(png, Math.max(0, left), Math.max(0, top), norm);
         return { fontSize: best!.size, lines: best!.lines };
     }
 
     async crop(rawBox: Box) {
         const box = await this.clamp(rawBox);
-        await this.commit(await sharp(this.current).extract(box).png().toBuffer(), await sharp(this.state.layer).extract(box).png().toBuffer(), [...this.state.geo, { op: 'crop', box }]);
+        const layers = await Promise.all(this.state.layers.map(async l => ({ ...l, image: await sharp(l.image).extract(box).png().toBuffer() })));
+        this.commit({ width: box.width, height: box.height, layers, geo: [...this.state.geo, { op: 'crop', box }] });
     }
 
     // A plain band above or below the picture, for caption-style memes.
     async addPanel(where: 'top' | 'bottom', height: number, background = '#ffffff') {
         const h = Math.max(1, Math.min(2000, Math.round(height))), bg = color(background, '#ffffff');
-        const extend = { top: where === 'top' ? h : 0, bottom: where === 'bottom' ? h : 0, left: 0, right: 0, background: bg };
-        await this.commit(await sharp(this.current).extend(extend).png().toBuffer(), await sharp(this.state.layer).extend(extend).png().toBuffer(), [...this.state.geo, { op: 'pad', where, height: h }]);
+        const solid = { top: where === 'top' ? h : 0, bottom: where === 'bottom' ? h : 0, left: 0, right: 0, background: bg };
+        const transparent = { top: where === 'top' ? h : 0, bottom: where === 'bottom' ? h : 0, left: 0, right: 0, background: { r: 0, g: 0, b: 0, alpha: 0 } };
+        const layers = await Promise.all(this.state.layers.map(async (l, idx) => ({
+            ...l,
+            image: await sharp(l.image).extend(idx === 0 ? solid : transparent).png().toBuffer(),
+        })));
+        this.commit({ width: this.state.width, height: this.state.height + h, layers, geo: [...this.state.geo, { op: 'pad', where, height: h }] });
     }
 }
 
@@ -288,42 +381,61 @@ How to work:
 5. view again and fix leftovers: old letters peeking out of a box, misaligned or wrongly sized text. undo or reset if a step made it worse.
 6. When it looks clean and the joke lands, call save with the new text as the note (mention a replaced watermark). If the image can't be edited cleanly, call give_up with the reason.
 The joke: deadpan and specific, in the page's voice, never explaining itself or trying hard. No wordplay for its own sake, no setup-punchline spelled out. Keep text short like real memes.`;
-const REEL = `This is a reel. You edit one frame of it; when you save, the same boxes, text, crops and bands go on every frame, and the audio stays as it is.
-- Edit only text that stays in the same place for the whole reel, like a caption bar or a watermark. Text that moves, changes, or shows only part of the time can't be edited.
-- Prefer black or white bars: "auto" matches this one frame and can look wrong when the scene behind the box changes.
-- Before saving, call view_frames and check every frame: the old text is fully covered and the new text reads well. Fix it, or give_up if the text isn't fixed in place or the joke depends on what is said in the audio.`;
+const REEL = `This is a reel. Crops and bands apply to the whole reel, and audio stays as it is. Boxes and text (fill / draw_text) can apply to the whole reel OR only to a specific time window using optional \`from\` and \`to\` (in seconds).
+- Start by calling view_frames early to see the full timeline. If text only appears for part of the reel (e.g. an opening DM bubble) or changes between cuts, call view_frames with custom \`times\` around the transition (e.g. [4.5, 5.0, 5.4, 5.7, 6.0]) to pinpoint the exact start/end seconds, and call view(grid=true, at=<seconds>) to read the pixel box for each segment.
+- Pass \`from\` and \`to\` (in seconds) to fill and draw_text so the cover box and replacement text appear ONLY while that original text is on screen. Omit \`from\`/\`to\` for text that stays on the whole reel (like a persistent caption bar or watermark).
+- Prefer black or white bars: "auto" matches one frame and can look wrong when the scene behind the box changes.
+- Before saving, call view_frames — including timestamps just inside AND just outside each edit's \`from\`/\`to\` boundary — to verify old text is fully covered and no stray box lingers after a cut.
+- Only give_up if text continuously moves/tracks across frames or the joke depends purely on spoken audio.`;
 
 async function runWithClaude(session: EditSession, ctx: EditContext): Promise<EditResult> {
     const { query, tool, createSdkMcpServer } = await importEsm('@anthropic-ai/claude-agent-sdk');
     let result: EditResult | null = null;
-    const show = async (note: string, grid = false, which: 'current' | 'original' = 'current') => {
-        const v = await session.view(grid, which);
-        return { content: [{ type: 'text', text: `${note}\nImage: ${v.width}x${v.height}px.` }, { type: 'image', data: v.jpeg.toString('base64'), mimeType: 'image/jpeg' }] };
+    const show = async (note: string, grid = false, which: 'current' | 'original' = 'current', at?: number) => {
+        const v = await session.view(grid, which, at);
+        const stamp = v.at !== undefined ? ` at ${v.at.toFixed(2)}s` : '';
+        return { content: [{ type: 'text', text: `${note}${stamp}\nImage: ${v.width}x${v.height}px.` }, { type: 'image', data: v.jpeg.toString('base64'), mimeType: 'image/jpeg' }] };
     };
-    const step = (name: string, description: string, shape: any, fn: (i: any) => Promise<any>) =>
+    const step = (name: string, description: string, shape: any, fn: (i: any) => Promise<any>, atOf?: (i: any) => number | undefined) =>
         tool(name, description, shape, async (i: any) => {
-            try { const extra = await fn(i); return show(`${name} done${extra ? ': ' + JSON.stringify(extra) : ''}`); }
+            try { const extra = await fn(i); return show(`${name} done${extra ? ': ' + JSON.stringify(extra) : ''}`, false, 'current', atOf?.(i)); }
             catch (e: any) { return { content: [{ type: 'text', text: `error: ${e.message}` }] }; }
         });
     const box = z.object({ left: z.number(), top: z.number(), width: z.number().positive(), height: z.number().positive() });
+    const timeFields = session.video ? {
+        from: z.number().nonnegative().optional().describe('Reels only: start time in seconds (omit for whole reel)'),
+        to: z.number().nonnegative().optional().describe('Reels only: end time in seconds (omit for whole reel)'),
+    } : {};
+    const rangeOf = (i: any): TimeRange | undefined => (i.from !== undefined || i.to !== undefined) ? { from: i.from, to: i.to } : undefined;
     const tools = [
-        tool('view', 'Look at the current image; grid=true overlays labelled pixel gridlines.', { grid: z.boolean().optional() }, async (i: any) => show('current image', !!i.grid)),
-        tool('view_original', 'Look at the unedited original.', { grid: z.boolean().optional() }, async (i: any) => show('original', !!i.grid, 'original')),
-        step('fill', 'Cover box with one plain colour: a black/white bar over old text (an accepted meme style), any colour, or "auto" for the colour around the box.', { box, color: z.string() }, i => session.fill(i.box, i.color)),
-        step('draw_text', `Draw text fitted into box. Use "\\n" for line breaks. Fonts: ${FONTS.join(', ')}. Omit size to fit the box.`,
+        tool('view', 'Look at the current image; grid=true overlays labelled pixel gridlines.' + (session.video ? ' Pass `at` (seconds) to inspect any timestamp of the reel.' : ''),
+            { grid: z.boolean().optional(), ...(session.video ? { at: z.number().nonnegative().optional() } : {}) },
+            async (i: any) => show('current image', !!i.grid, 'current', i.at)),
+        tool('view_original', 'Look at the unedited original.' + (session.video ? ' Pass `at` (seconds) to inspect any timestamp.' : ''),
+            { grid: z.boolean().optional(), ...(session.video ? { at: z.number().nonnegative().optional() } : {}) },
+            async (i: any) => show('original', !!i.grid, 'original', i.at)),
+        step('fill', 'Cover box with one plain colour: a black/white bar over old text (an accepted meme style), any colour, or "auto" for the colour around the box.' + (session.video ? ' Optional from/to (seconds) limits the box to part of the reel.' : ''),
+            { box, color: z.string(), ...timeFields },
+            i => session.fill(i.box, i.color, rangeOf(i)),
+            i => session.sampleTimeFor(rangeOf(i))),
+        step('draw_text', `Draw text fitted into box. Use "\\n" for line breaks. Fonts: ${FONTS.join(', ')}. Omit size to fit the box.` + (session.video ? ' Optional from/to (seconds) limits the text to part of the reel.' : ''),
             {
                 text: z.string().min(1).max(300), box, font: z.enum(FONTS as [string, ...string[]]).optional(), weight: z.number().int().min(100).max(900).optional(),
                 size: z.number().positive().optional(), fill: z.string().optional(), stroke: z.string().optional().describe('outline colour, or "none"'),
                 strokeWidth: z.number().nonnegative().optional(), align: z.enum(['left', 'center', 'right']).optional(), valign: z.enum(['top', 'middle', 'bottom']).optional(),
                 uppercase: z.boolean().optional(), italic: z.boolean().optional(), lineHeight: z.number().positive().optional(),
-            }, i => session.drawText(i.text, i.box, i)),
+                ...timeFields,
+            },
+            i => session.drawText(i.text, i.box, i, rangeOf(i)),
+            i => session.sampleTimeFor(rangeOf(i))),
         step('crop', 'Crop the image to box.', { box }, i => session.crop(i.box)),
         step('add_panel', 'Add a plain band above or below the picture (caption-style memes).', { where: z.enum(['top', 'bottom']), height: z.number().positive(), color: z.string().optional() },
             i => session.addPanel(i.where, i.height, i.color)),
-        ...(session.video ? [tool('view_frames', 'Reels only: see your current edit applied to frames from across the reel, side by side, to check the old text stays covered on every frame.', {},
-            async () => {
-                const v = await session.viewFrames();
-                return { content: [{ type: 'text', text: `Frames at ${v.seconds.map(s => s.toFixed(1) + 's').join(', ')}, left to right, with your edit applied.` }, { type: 'image', data: v.jpeg.toString('base64'), mimeType: 'image/jpeg' }] };
+        ...(session.video ? [tool('view_frames', 'Reels only: see your current edit applied to frames side by side. Omit `times` for 4 evenly spaced frames, or pass up to 8 timestamps in seconds (e.g. [4.5, 5.2, 5.8, 6.2]) to pinpoint when text appears or disappears.',
+            { times: z.array(z.number().nonnegative()).min(1).max(8).optional() },
+            async (i: any) => {
+                const v = await session.viewFrames(i.times);
+                return { content: [{ type: 'text', text: `Reel duration: ${session.video!.duration.toFixed(2)}s. Frames at ${v.seconds.map(s => s.toFixed(2) + 's').join(', ')}, left to right, with your edit applied.` }, { type: 'image', data: v.jpeg.toString('base64'), mimeType: 'image/jpeg' }] };
             })] : []),
         step('undo', 'Undo the last change.', {}, async () => session.undo()),
         step('reset', 'Go back to the original image.', {}, async () => session.reset()),
@@ -337,7 +449,7 @@ async function runWithClaude(session: EditSession, ctx: EditContext): Promise<Ed
         (ctx.notes ? `What the owner wants, learned from their decisions (follow it):\n${ctx.notes}\n` : '') +
         (ctx.earlier.length ? `Modified versions of this picture already made, each of which the owner asked to replace: ${JSON.stringify(ctx.earlier)}. ` +
             `They missed: make something clearly different, and follow the new instruction above all.\n` : '') +
-        (session.video ? `This is a reel: view shows one frame of it. Look at view_frames early, to see which text stays put.\n` : '') +
+        (session.video ? `This is a ${session.video.duration.toFixed(1)}s reel: call view_frames early to see the full timeline. You can pass from/to (in seconds) on fill and draw_text to edit text that only appears for part of the reel or changes mid-reel.\n` : '') +
         `Start with view (grid=true).`;
     const run = query({
         prompt,

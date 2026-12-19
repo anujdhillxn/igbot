@@ -21,7 +21,7 @@ Created 18 December 2026 from live profile reviews: profile photo, bio, the firs
 
 **Selection rule:** Choose memes where the supposed cool protagonist becomes the joke. Avoid earnest superiority, gender hostility, or generic motivational advice.
 
-**Caption direction:** Nonchalant, like the observed “LOL”. The image is dramatic; the caption is flat. A one-word reaction, an emoji that doesn't match the scene, a few words about something mundane and unrelated, or nothing. Never narrate the film reference or play the sigma character in text.
+**Caption direction:** Deadpan and understated, like the observed “LOL”. The image is dramatic; the caption is flat, dry, or slightly sideways from the post's mood — or empty. Never narrate the film reference, play the sigma character in text, or drop totally random food/object nonsense.
 
 Source sample: https://www.instagram.com/p/C6gQVKoSGVl/ (May 3, 2024).
 
@@ -44,7 +44,7 @@ Source sample: https://www.instagram.com/p/C6gQVKoSGVl/ (May 3, 2024).
 
 **Selection rule:** Prioritize jokes with a desi conversational or cultural hook. Keep the target on the situation or narrator; avoid turning innuendo into targeted humiliation.
 
-**Caption direction:** Nonchalant, like the observed “Meme dump”. Offhand English or Hinglish, whichever comes naturally, often about something else entirely. An emoji pulling against the words works. No “bhai 😂😂” hype, no explaining the desi reference.
+**Caption direction:** Offhand and deadpan, like the observed “Meme dump”. Short English or natural Hinglish grounded in the post's vibe (a little sideways is fine, never stupidly unrelated), or empty. No “bhai 😂😂” hype, no explaining the desi reference.
 
 Source sample: https://www.instagram.com/p/C2UnWfMvFiF/ (January 20, 2024).
 
@@ -67,7 +67,7 @@ Source sample: https://www.instagram.com/p/C2UnWfMvFiF/ (January 20, 2024).
 
 **Selection rule:** A cat must be central, and the result should feel playful or affectionate. Skip distressing animal footage and unrelated general memes.
 
-**Caption direction:** Nonchalant, like the observed “🤓🤓”. Emoji-only that doesn't quite fit the cat's mood, a few unrelated words, or nothing. Don't narrate what the cat is doing or speak as the cat.
+**Caption direction:** Light and understated, like the observed “🤓🤓”. A fitting or subtly ironic emoji, a short playful side-thought that matches the cat's energy (not random food/errand words), or nothing. Don't narrate what the cat is doing or speak as the cat.
 
 Source sample: https://www.instagram.com/p/DF2sEjbJTan/ (February 9, 2025).
 
@@ -90,27 +90,26 @@ Source sample: https://www.instagram.com/p/DF2sEjbJTan/ (February 9, 2025).
 
 **Selection rule:** Keep the dark humor focused on relatable feelings and mundane problems. Do not turn the handle into literal self-harm imagery, encouragement, or romanticization. A sad joke should leave room for connection.
 
-**Caption direction:** Nonchalant and tired, like the observed “i am done w captions”. Lowercase, a few words that drift away from the post, an emoji at odds with the text, or nothing. Never a polished confession or a line that spells out the sad joke.
+**Caption direction:** Tired and dry, like the observed “i am done w captions”. Lowercase, short, grounded in the post's mood or slightly sideways — or nothing. Never a polished confession, a line that spells out the sad joke, or totally random nonsense.
 
 Source sample: https://www.instagram.com/p/C2UklaByps-/ (January 20, 2024).
 
 ## Caption style (all accounts)
 
-The meme is the joke. The caption looks like the page posted without thinking about it: it never explains, summarizes, sets up or tries to top the meme. Captions that read as an AI explaining the joke, or as someone trying hard to be funny, are the failure to avoid.
+The meme is the joke. Captions are deadpan, understated, and in the page's voice — similar to how we comment and edit: grounded in the post's mood or slightly sideways/random, never stupidly disconnected (no random food/weather/errand words like "soup later" or random object emojis).
 
 Pick one move per post, and vary them:
 
-- No caption.
-- An emoji or two that is off from the post's mood.
-- A few words about something unrelated: food, weather, an errand, a passing thought.
-- Words saying one thing, with an emoji saying something else.
-- A flat one-word reaction.
+- A short flat reaction that fits the post's mood.
+- A dry, specific side-thought slightly adjacent to the meme's vibe.
+- A single fitting or subtly ironic emoji.
+- No caption at all.
 
-Lowercase, usually under 6 words. No punchlines, wordplay, questions to the audience, “POV”/“me when”/“tag someone”, hashtags or slang performance. If a draft sounds clever, cut it down or leave it empty.
+Lowercase, usually under 6–8 words. Never explain, summarize, set up or try to top the meme; no “POV”/“me when”/“tag someone”, hashtags, or slang performance. If a draft sounds clever or try-hard, cut it down or leave it empty.
 
 Historical captions above show the register; do not reuse them. Do not copy another creator's caption or repeat a caption that is already in the queue or on another account. Automated duplicate checking is not implemented.
 
-The same rules are in the run prompts (`CAPTIONS` in `src/services/review/tasks.ts`) and in each account's stored persona. Comments follow the same nonchalant moves (`COMMENTS`), minus the empty option.
+The same rules are in the run prompts (`CAPTIONS` in `src/services/review/tasks.ts`) and in each account's stored persona. Comments (`COMMENTS`) stay short and understated too, but are grounded in the actual post and the real comments on it (ignoring spam/bot comments).
 
 ## Keeping the accounts distinct
 

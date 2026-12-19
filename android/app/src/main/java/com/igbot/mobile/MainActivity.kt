@@ -47,16 +47,27 @@ import java.util.concurrent.Future
 class MainActivity : Activity() {
     private lateinit var settings: Settings
     private lateinit var backButton: ImageButton
+    private lateinit var headingDot: View
     private lateinit var heading: TextView
     private lateinit var headingMeta: TextView
     private lateinit var headerBadge: TextView
+    private lateinit var runsBtn: ImageButton
+    private lateinit var inboxActionsBar: HorizontalScrollView
+    private lateinit var inboxActionsRow: LinearLayout
+    private lateinit var tabBarScroll: HorizontalScrollView
     private lateinit var tabBar: LinearLayout
     private lateinit var tabButtons: Map<ReviewTab, TabViews>
+    private lateinit var queueBar: HorizontalScrollView
+    private lateinit var queueChips: LinearLayout
+    private lateinit var tabMetaBar: LinearLayout
+    private lateinit var tabMetaText: TextView
+    private lateinit var showDoneChip: TextView
     private lateinit var statusBanner: TextView
     private lateinit var list: RecyclerView
     private lateinit var livePanel: LinearLayout
     private lateinit var liveDot: View
     private lateinit var liveStatus: TextView
+    private lateinit var liveStopButton: TextView
     private lateinit var liveImage: ImageView
     private lateinit var liveTapDot: View
     private lateinit var liveOverlay: LinearLayout
@@ -71,6 +82,7 @@ class MainActivity : Activity() {
     private lateinit var connectionMessage: TextView
     private val adapter = Cards()
     private val io = Executors.newSingleThreadExecutor()
+    private val agentOps = Executors.newCachedThreadPool()
     private val images = Executors.newFixedThreadPool(3)
     private val imageJobs = mutableMapOf<ImageView, Future<*>>()
     private val cache = object : LruCache<String, Bitmap>(20 * 1024 * 1024) {
@@ -79,8 +91,11 @@ class MainActivity : Activity() {
     private val drafts = mutableMapOf<String, String>()
     private val editDrafts = mutableMapOf<String, String>()
     private val variants = mutableMapOf<String, String>()
+    private val startingAccounts = mutableSetOf<String>()
     private var account: String? = null
     private var activeTab: ReviewTab? = null
+    private var showDone = false
+    private var statsWindow = StatsWindow.D7
     private var busy = false
     private var generation = 0
     private var data: JSONObject? = null
@@ -118,6 +133,9 @@ class MainActivity : Activity() {
     private val warnBg = Color.parseColor("#332611")
     private val warnBorder = Color.parseColor("#66491C")
     private val warnText = Color.parseColor("#F7C670")
+    private val queuedBg = Color.parseColor("#232445")
+    private val queuedBorder = Color.parseColor("#444780")
+    private val queuedText = Color.parseColor("#BFC2FF")
     private val ghostBg = Color.parseColor("#1F2633")
     private val ghostBorder = Color.parseColor("#303B4D")
     private val ghostText = Color.parseColor("#D7E0EC")
@@ -127,6 +145,8 @@ class MainActivity : Activity() {
         settings = Settings(this)
         account = savedInstanceState?.getString("account")
         activeTab = ReviewTab.fromKind(savedInstanceState?.getString("activeTab"))
+        showDone = savedInstanceState?.getBoolean("showDone", false) ?: false
+        statsWindow = StatsWindow.fromKey(savedInstanceState?.getString("statsWindow"))
         savedInstanceState?.getBundle("drafts")?.let { bundle -> bundle.keySet().forEach { drafts[it] = bundle.getString(it).orEmpty() } }
         savedInstanceState?.getBundle("editDrafts")?.let { bundle -> bundle.keySet().forEach { editDrafts[it] = bundle.getString(it).orEmpty() } }
         savedInstanceState?.getBundle("variants")?.let { bundle -> bundle.keySet().forEach { variants[it] = bundle.getString(it).orEmpty() } }
@@ -152,9 +172,11 @@ class MainActivity : Activity() {
             layoutParams = LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f)
         }
         val titleRow = row().apply { gravity = Gravity.CENTER_VERTICAL }
+        headingDot = View(this).apply { visibility = View.GONE }
+        titleRow.addView(headingDot, LinearLayout.LayoutParams(dp(8), dp(8)).apply { marginEnd = dp(7) })
         heading = TextView(this).apply {
             text = "igbot"
-            textSize = 21f
+            textSize = 20f
             setTextColor(textPrimary)
             setTypeface(null, Typeface.BOLD)
             maxLines = 1
@@ -177,6 +199,9 @@ class MainActivity : Activity() {
         titleStack.addView(headingMeta, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(2) })
         topBar.addView(titleStack)
 
+        runsBtn = iconButton(R.drawable.ic_bolt, "Run tasks") {
+            if (!busy && account != null) runsDialog()
+        }.apply { visibility = View.GONE }
         val refreshBtn = iconButton(R.drawable.ic_refresh, "Refresh") {
             if (!busy) {
                 if (activeTab == ReviewTab.LIVE && account != null) {
@@ -186,28 +211,37 @@ class MainActivity : Activity() {
                 refresh()
             }
         }
-        val settingsBtn = iconButton(R.drawable.ic_settings, "Settings") { if (!busy) settingsDialog() }
-        topBar.addView(refreshBtn, LinearLayout.LayoutParams(dp(40), dp(40)).apply { marginStart = dp(8) })
-        topBar.addView(settingsBtn, LinearLayout.LayoutParams(dp(40), dp(40)).apply { marginStart = dp(6) })
+        val settingsBtn = iconButton(R.drawable.ic_settings, "Settings") {
+            if (!busy) {
+                if (account != null && data != null) accountSettingsDialog()
+                else settingsDialog()
+            }
+        }
+        topBar.addView(runsBtn, LinearLayout.LayoutParams(dp(38), dp(38)).apply { marginStart = dp(6) })
+        topBar.addView(settingsBtn, LinearLayout.LayoutParams(dp(38), dp(38)).apply { marginStart = dp(6) })
+        topBar.addView(refreshBtn, LinearLayout.LayoutParams(dp(38), dp(38)).apply { marginStart = dp(6) })
         root.addView(topBar)
 
-        // Segmented review tab bar (Posts / Comments / Follows / Live)
-        tabBar = row().apply {
+        // Inbox quick actions bar (Start all / Run all / Stop all; hidden inside an account)
+        inboxActionsRow = row().apply { gravity = Gravity.CENTER_VERTICAL }
+        inboxActionsBar = HorizontalScrollView(this).apply {
             visibility = View.GONE
-            background = roundedBox(surfaceAltColor, borderColor, 12)
+            isHorizontalScrollBarEnabled = false
+            addView(inboxActionsRow)
+        }
+        root.addView(inboxActionsBar, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply {
+            setMargins(dp(16), dp(2), dp(16), dp(8))
+        })
+
+        // Segmented review tab bar (Posts / Comments / Follows / Stats / Live)
+        tabBar = row().apply {
             setPadding(dp(4), dp(4), dp(4), dp(4))
         }
-        val tabWeights = mapOf(
-            ReviewTab.POSTS to 0.95f,
-            ReviewTab.COMMENTS to 1.22f,
-            ReviewTab.FOLLOWS to 1.05f,
-            ReviewTab.LIVE to 0.78f,
-        )
         val tabsMap = linkedMapOf<ReviewTab, TabViews>()
         for (tab in ReviewTab.values()) {
             val container = row().apply {
                 gravity = Gravity.CENTER
-                setPadding(dp(3), dp(9), dp(3), dp(9))
+                setPadding(dp(9), dp(9), dp(9), dp(9))
                 isClickable = true
                 isFocusable = true
                 setOnClickListener { if (!busy) selectTab(tab) }
@@ -226,12 +260,53 @@ class MainActivity : Activity() {
             }
             container.addView(titleView)
             container.addView(countView, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { marginStart = dp(4) })
-            tabBar.addView(container, LinearLayout.LayoutParams(0, WRAP_CONTENT, tabWeights[tab] ?: 1f))
+            tabBar.addView(container, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT, 1f))
             tabsMap[tab] = TabViews(container, titleView, countView)
         }
         tabButtons = tabsMap
-        root.addView(tabBar, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply {
-            setMargins(dp(16), dp(2), dp(16), dp(8))
+        tabBarScroll = HorizontalScrollView(this).apply {
+            visibility = View.GONE
+            isFillViewport = true
+            isHorizontalScrollBarEnabled = false
+            background = roundedBox(surfaceAltColor, borderColor, 12)
+            addView(tabBar, FrameLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
+        }
+        root.addView(tabBarScroll, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply {
+            setMargins(dp(16), dp(2), dp(16), dp(6))
+        })
+
+        // Active job queue strip (hidden when empty)
+        queueChips = row().apply { gravity = Gravity.CENTER_VERTICAL }
+        queueBar = HorizontalScrollView(this).apply {
+            visibility = View.GONE
+            isHorizontalScrollBarEnabled = false
+            addView(queueChips)
+        }
+        root.addView(queueBar, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply {
+            setMargins(dp(16), 0, dp(16), dp(6))
+        })
+
+        // Compact per-tab context + Show done toggle (only on review tabs)
+        tabMetaText = TextView(this).apply {
+            textSize = 12.5f
+            setTextColor(textSecondary)
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+        }
+        showDoneChip = compactButton("Show done", surfaceAltColor, borderColor, textSecondary) {
+            showDone = !showDone
+            val name = account ?: return@compactButton
+            val currentData = data ?: return@compactButton
+            renderReview(currentData, name)
+        }
+        tabMetaBar = row().apply {
+            visibility = View.GONE
+            gravity = Gravity.CENTER_VERTICAL
+            addView(tabMetaText, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { marginEnd = dp(8) })
+            addView(showDoneChip, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
+        }
+        root.addView(tabMetaBar, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply {
+            setMargins(dp(16), 0, dp(16), dp(6))
         })
 
         // Status / error banner
@@ -330,6 +405,7 @@ class MainActivity : Activity() {
         stopEditPoll()
         disconnectLive()
         io.shutdownNow()
+        agentOps.shutdownNow()
         images.shutdownNow()
         super.onDestroy()
     }
@@ -341,6 +417,8 @@ class MainActivity : Activity() {
     override fun onSaveInstanceState(out: Bundle) {
         out.putString("account", account)
         out.putString("activeTab", activeTab?.kind)
+        out.putBoolean("showDone", showDone)
+        out.putString("statsWindow", statsWindow.key)
         out.putBundle("drafts", Bundle().apply { drafts.forEach { (k, v) -> putString(k, v) } })
         out.putBundle("editDrafts", Bundle().apply { editDrafts.forEach { (k, v) -> putString(k, v) } })
         out.putBundle("variants", Bundle().apply { variants.forEach { (k, v) -> putString(k, v) } })
@@ -491,7 +569,11 @@ class MainActivity : Activity() {
         livePanel.visibility = View.GONE
         list.visibility = View.VISIBLE
         backButton.visibility = View.GONE
-        tabBar.visibility = View.GONE
+        headingDot.visibility = View.GONE
+        runsBtn.visibility = View.GONE
+        tabBarScroll.visibility = View.GONE
+        queueBar.visibility = View.GONE
+        tabMetaBar.visibility = View.GONE
         if (result.optString("service") != "igbot" || result.optInt("apiVersion") != 1) {
             heading.text = "igbot"
             headerBadge.visibility = View.GONE
@@ -525,9 +607,11 @@ class MainActivity : Activity() {
                 getSystemService(NotificationManager::class.java).cancel(InboxWorker.NOTIFICATION)
             }
         }
-        val rows = result.getJSONArray("accounts").objects()
+        val accountsList = result.getJSONArray("accounts").objects()
+        renderInboxQuickActions(accountsList)
+        val rows = accountsList
             .sortedByDescending { it.getInt("total") }
-            .map { Card("account", it.getString("username"), it.toString()) }
+            .map { Card("account", it.getString("username"), it.toString(), "", if (it.getString("username") in startingAccounts) "starting" else "") }
         if (rows.isEmpty()) {
             adapter.submitList(listOf(Card("empty", "inbox", JSONObject()
                 .put("title", "No accounts yet")
@@ -538,60 +622,259 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun renderInboxQuickActions(accountsList: List<JSONObject>) {
+        inboxActionsRow.removeAllViews()
+        if (accountsList.isEmpty()) {
+            inboxActionsBar.visibility = View.GONE
+            return
+        }
+        val stopped = mutableListOf<String>()
+        val running = mutableListOf<String>()
+        var startingCount = 0
+        for (a in accountsList) {
+            val u = a.getString("username")
+            val st = if (u in startingAccounts) "STARTING" else a.optString("status", "STOPPED")
+            when (st) {
+                "STARTING" -> startingCount++
+                "IDLE", "BUSY", "NEEDS_HUMAN" -> running.add(u)
+                else -> stopped.add(u)
+            }
+        }
+        inboxActionsBar.visibility = View.VISIBLE
+        var added = false
+        fun addAction(view: View) {
+            inboxActionsRow.addView(view, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply {
+                if (added) marginStart = dp(8)
+            })
+            added = true
+        }
+        if (stopped.isNotEmpty()) {
+            val labelText = if (stopped.size == accountsList.size) "Start all (${stopped.size})" else "Start ${stopped.size} stopped"
+            addAction(compactButton(labelText, approveBg, approveBorder, approveText) {
+                startAccountsBatch(stopped)
+            })
+        }
+        if (startingCount > 0) {
+            addAction(pill("Starting $startingCount…", accentBg, accentBorder, accent))
+        }
+        if (running.isNotEmpty()) {
+            addAction(compactButton("Run all…", accentBg, accentBorder, accent) {
+                runAllDialog(running)
+            })
+            val stopLabel = if (running.size == accountsList.size) "Stop all" else "Stop ${running.size}"
+            addAction(compactButton(stopLabel, rejectBg, rejectBorder, rejectText) {
+                AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
+                    .setMessage("Stop ${if (running.size == 1) "@${running[0]}" else "all ${running.size} running accounts"}?")
+                    .setNegativeButton("Cancel", null)
+                    .setPositiveButton("Stop") { _, _ -> stopAccountsBatch(running) }
+                    .show()
+            })
+        }
+    }
+
+    private fun startAccountsBatch(usernames: List<String>) {
+        val toStart = usernames.filter { it !in startingAccounts }
+        if (toStart.isEmpty()) return
+        val base = settings.server
+        startingAccounts.addAll(toStart)
+        if (account == null) data?.let { renderInbox(it) }
+        val remaining = java.util.concurrent.atomic.AtomicInteger(toStart.size)
+        val failures = java.util.Collections.synchronizedList(mutableListOf<String>())
+        for (u in toStart) {
+            agentOps.execute {
+                val res = runCatching { Api(this, base).postText("/agents/start", JSONObject().put("username", u), timeout = 90000) }
+                res.onFailure { failures.add("@$u: ${it.message ?: "failed"}") }
+                runOnUiThread {
+                    startingAccounts.remove(u)
+                    if (isDestroyed) return@runOnUiThread
+                    val left = remaining.decrementAndGet()
+                    if (account == null) {
+                        if (left == 0 && failures.isNotEmpty()) {
+                            showBanner(failures.joinToString("\n"), BannerKind.ERROR)
+                        }
+                        if (!busy) refresh() else data?.let { renderInbox(it) }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun stopAccountsBatch(usernames: List<String>) {
+        if (usernames.isEmpty()) return
+        val base = settings.server
+        showBanner("Stopping ${usernames.size} account${if (usernames.size == 1) "" else "s"}…", BannerKind.INFO)
+        agentOps.execute {
+            for (u in usernames) {
+                runCatching { Api(this, base).postText("/agents/stop", JSONObject().put("username", u), timeout = 20000) }
+            }
+            runOnUiThread {
+                if (isDestroyed) return@runOnUiThread
+                if (account == null && !busy) refresh()
+            }
+        }
+    }
+
+    private fun runAllDialog(running: List<String>) {
+        val labels = ReviewTabs.SCHEDULE_TASKS.map { it.second }.toTypedArray()
+        AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
+            .setTitle("Run on ${running.size} running account${if (running.size == 1) "" else "s"}")
+            .setItems(labels) { _, which ->
+                val (task, taskLabel) = ReviewTabs.SCHEDULE_TASKS[which]
+                val base = settings.server
+                showBanner("Queuing $taskLabel on ${running.size} account${if (running.size == 1) "" else "s"}…", BannerKind.INFO)
+                agentOps.execute {
+                    var ok = 0
+                    val skipped = mutableListOf<String>()
+                    for (u in running) {
+                        val res = runCatching { Api(this, base).json("/review/${Api.segment(u)}/run/${Api.segment(task)}", "POST", JSONObject()) }
+                        if (res.isSuccess) ok++ else skipped.add("@$u (${res.exceptionOrNull()?.message ?: "skipped"})")
+                    }
+                    runOnUiThread {
+                        if (isDestroyed) return@runOnUiThread
+                        val summary = buildString {
+                            append("$taskLabel queued on $ok/${running.size}")
+                            if (skipped.isNotEmpty()) append(" · ").append(skipped.joinToString(", "))
+                        }
+                        showBanner(summary, if (ok > 0) BannerKind.INFO else BannerKind.WARN)
+                    }
+                }
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun statusDotColor(rawStatus: String): Int = when (rawStatus) {
+        "IDLE" -> Color.parseColor("#4ADE80")
+        "NEEDS_HUMAN" -> Color.parseColor("#FBBF24")
+        "ERROR" -> Color.parseColor("#F87171")
+        "STARTING", "BUSY" -> accent
+        else -> textMuted
+    }
+
+    private fun statusHumanLabel(rawStatus: String): String = when (rawStatus) {
+        "NEEDS_HUMAN" -> "Needs check"
+        "STOPPED" -> "Not running"
+        "STARTING" -> "Starting…"
+        "BUSY" -> "Working"
+        "IDLE" -> "Running"
+        else -> rawStatus.lowercase().replace('_', ' ')
+    }
+
     private fun renderReview(result: JSONObject, name: String) {
         backButton.visibility = View.VISIBLE
-        tabBar.visibility = View.VISIBLE
+        runsBtn.visibility = View.VISIBLE
+        inboxActionsBar.visibility = View.GONE
+        tabBarScroll.visibility = View.VISIBLE
         headerBadge.visibility = View.GONE
         heading.text = "@$name"
         showBanner(null)
 
-        val queued = result.optJSONArray("queue")?.objects()?.map { it.optString("key") }.orEmpty().toSet()
+        val rawStatus = if (name in startingAccounts) "STARTING" else result.optString("agentStatus", "STOPPED")
+        headingDot.visibility = View.VISIBLE
+        headingDot.background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(statusDotColor(rawStatus)) }
+
+        val queueItems = result.optJSONArray("queue")?.objects().orEmpty()
+        val queuedKeys = queueItems.map { it.optString("key") }.toSet()
         val editsObj = result.optJSONObject("edits")
-        if (hasRunningEdits(result)) scheduleEditPoll() else stopEditPoll()
+        val notesRunning = result.optJSONObject("notes")?.optJSONObject("state")?.optBoolean("running") == true
+        if (hasRunningEdits(result) || queueItems.isNotEmpty() || notesRunning) scheduleEditPoll() else stopEditPoll()
 
-        val waitingByTab = linkedMapOf<ReviewTab, List<Card>>()
-        for (tab in ReviewTab.queueTabs) {
-            val items = result.optJSONArray(tab.kind)?.objects().orEmpty().filter {
-                it.optString("status", "pending") in listOf("pending", "uncertain") &&
-                    (tab != ReviewTab.FOLLOWS || "follow:${it.getString("username")}" !in queued)
-            }.map {
-                val id = it.optString("id", it.optString("username"))
-                val editJson = if (tab == ReviewTab.POSTS) editsObj?.optJSONObject(id)?.toString().orEmpty() else ""
-                Card(tab.kind, id, it.toString(), editJson)
-            }
-            waitingByTab[tab] = items
-        }
+        val allThreads = result.optJSONArray("threads")?.objects().orEmpty()
+        val allComments = result.optJSONArray("comments")?.objects().orEmpty()
+        val allSuggestions = result.optJSONArray("suggestions")?.objects().orEmpty()
+        val sourceCounts = allThreads.groupingBy { it.optString("source") }.eachCount()
 
-        val counts = waitingByTab.mapValues { it.value.size }
-        val totalWaiting = counts.values.sum()
-        val approvedPosts = result.optJSONArray("threads")?.objects()?.count { it.optString("status") == "approved" } ?: 0
-        val approvedComments = result.optJSONArray("comments")?.objects()?.count { it.optString("status") == "approved" } ?: 0
+        val waitingCounts = linkedMapOf(
+            ReviewTab.POSTS to allThreads.count { ReviewTabs.shouldShow(ReviewTab.POSTS, it.optString("status", "pending"), false, false) },
+            ReviewTab.COMMENTS to allComments.count { ReviewTabs.shouldShow(ReviewTab.COMMENTS, it.optString("status", "pending"), false, false) },
+            ReviewTab.FOLLOWS to allSuggestions.count {
+                ReviewTabs.shouldShow(ReviewTab.FOLLOWS, it.optString("status", "pending"), "follow:${it.optString("username")}" in queuedKeys, false)
+            },
+        )
+        val totalWaiting = waitingCounts.values.sum()
+        val approvedPosts = allThreads.count { it.optString("status") == "approved" }
+        val approvedComments = allComments.count { it.optString("status") == "approved" }
+        val queuedFollows = allSuggestions.count { it.optString("status", "pending") == "pending" && "follow:${it.optString("username")}" in queuedKeys }
+        val likesToday = result.optInt("likesToday", 0)
+        val likesPerDay = result.optInt("likesPerDay", 40)
 
-        val currentTab = activeTab ?: ReviewTabs.defaultTab(counts).also { activeTab = it }
-        updateTabBar(currentTab, counts)
+        val currentTab = activeTab ?: ReviewTabs.defaultTab(waitingCounts).also { activeTab = it }
+        updateTabBar(currentTab, waitingCounts)
 
+        // Coalesced 1-line account header meta (status + active job or likes)
+        val runningJob = queueItems.firstOrNull { it.optString("state") == "running" }?.optString("label")
         headingMeta.visibility = View.VISIBLE
-        headingMeta.text = when (currentTab) {
-            ReviewTab.POSTS -> "${counts[ReviewTab.POSTS] ?: 0} waiting · $approvedPosts approved for carousel"
-            ReviewTab.COMMENTS -> "${counts[ReviewTab.COMMENTS] ?: 0} waiting · $approvedComments approved"
-            ReviewTab.FOLLOWS -> "${counts[ReviewTab.FOLLOWS] ?: 0} follow suggestions"
-            ReviewTab.LIVE -> "Live account browser · tap to click, drag to scroll"
+        headingMeta.text = buildString {
+            append(statusHumanLabel(rawStatus))
+            if (!runningJob.isNullOrBlank()) append(" · ").append(runningJob)
+            else append(" · ").append("$likesToday/$likesPerDay likes")
         }
+
+        // Compact active queue strip (only when jobs are queued or running)
+        renderQueueStrip(queueItems)
 
         if (currentTab == ReviewTab.LIVE) {
+            tabMetaBar.visibility = View.GONE
             list.visibility = View.GONE
             livePanel.visibility = View.VISIBLE
             if (liveSocket == null || liveConnectedAccount != name) connectLive(name)
             return
         }
 
+        if (currentTab == ReviewTab.STATS) {
+            disconnectLive()
+            livePanel.visibility = View.GONE
+            tabMetaBar.visibility = View.GONE
+            list.visibility = View.VISIBLE
+            submitStatsCards(result.optJSONObject("stats"))
+            return
+        }
+
         disconnectLive()
         livePanel.visibility = View.GONE
         list.visibility = View.VISIBLE
+        tabMetaBar.visibility = View.VISIBLE
+        tabMetaText.text = when (currentTab) {
+            ReviewTab.POSTS -> if (approvedPosts < 5) "$approvedPosts approved · needs ${5 - approvedPosts} more for carousel" else "$approvedPosts approved · ready for carousel"
+            ReviewTab.COMMENTS -> "$approvedComments approved · posts up to 5 at a time"
+            ReviewTab.FOLLOWS -> if (queuedFollows > 0) "$queuedFollows follow${if (queuedFollows == 1) "" else "s"} queued" else "Follows run right away"
+            ReviewTab.STATS, ReviewTab.LIVE -> ""
+        }
+        showDoneChip.text = if (showDone) "Showing all" else "Show done"
+        showDoneChip.background = rippleBox(if (showDone) accentBg else surfaceAltColor, if (showDone) accentBorder else borderColor, 999)
+        showDoneChip.setTextColor(if (showDone) accent else textSecondary)
 
-        val visible = waitingByTab[currentTab].orEmpty()
+        val visible = when (currentTab) {
+            ReviewTab.POSTS -> allThreads
+                .filter { ReviewTabs.shouldShow(ReviewTab.POSTS, it.optString("status", "pending"), false, showDone) }
+                .withIndex()
+                .sortedWith(compareBy({ ReviewTabs.statusRank(it.value.optString("status", "pending")) }, { it.index }))
+                .map { (_, obj) ->
+                    val id = obj.optString("id")
+                    val srcCount = sourceCounts[obj.optString("source")] ?: 1
+                    Card("threads", id, obj.toString(), editsObj?.optJSONObject(id)?.toString().orEmpty(), if (srcCount > 1) srcCount.toString() else "")
+                }
+            ReviewTab.COMMENTS -> allComments
+                .filter { ReviewTabs.shouldShow(ReviewTab.COMMENTS, it.optString("status", "pending"), false, showDone) }
+                .withIndex()
+                .sortedWith(compareBy({ ReviewTabs.statusRank(it.value.optString("status", "pending")) }, { it.index }))
+                .map { (_, obj) -> Card("comments", obj.optString("id"), obj.toString()) }
+            ReviewTab.FOLLOWS -> allSuggestions
+                .filter {
+                    val isQ = "follow:${it.optString("username")}" in queuedKeys
+                    ReviewTabs.shouldShow(ReviewTab.FOLLOWS, it.optString("status", "pending"), isQ, showDone)
+                }
+                .withIndex()
+                .sortedWith(compareBy({ ReviewTabs.statusRank(it.value.optString("status", "pending")) }, { it.index }))
+                .map { (_, obj) ->
+                    val u = obj.optString("username")
+                    Card("suggestions", u, obj.toString(), "", if ("follow:$u" in queuedKeys) "queued" else "")
+                }
+            ReviewTab.STATS, ReviewTab.LIVE -> emptyList()
+        }
+
         if (visible.isEmpty()) {
-            val next = ReviewTabs.nextTabWithItems(currentTab, counts)
+            val next = ReviewTabs.nextTabWithItems(currentTab, waitingCounts)
             val emptyPayload = JSONObject().apply {
                 if (totalWaiting == 0) {
                     put("title", "All caught up")
@@ -599,20 +882,496 @@ class MainActivity : Activity() {
                     put("action", "inbox")
                     put("actionLabel", "Back to Inbox")
                 } else if (next != null) {
-                    val nextCount = counts[next] ?: 0
+                    val nextCount = waitingCounts[next] ?: 0
                     put("title", "No ${currentTab.label.lowercase()} waiting")
                     put("subtitle", "You still have $nextCount ${next.label.lowercase()} waiting to review.")
                     put("action", next.kind)
                     put("actionLabel", "Review $nextCount ${next.label.lowercase()} →")
                 } else {
-                    put("title", "Nothing waiting here")
-                    put("subtitle", "Swipe down to refresh.")
+                    put("title", "Nothing here yet")
+                    put("subtitle", "Tap ⚡ in the top bar to find more.")
                 }
             }
             adapter.submitList(listOf(Card("empty", currentTab.kind, emptyPayload.toString())))
         } else {
             adapter.submitList(visible)
         }
+    }
+
+    private fun renderQueueStrip(queueItems: List<JSONObject>) {
+        queueChips.removeAllViews()
+        if (queueItems.isEmpty()) {
+            queueBar.visibility = View.GONE
+            return
+        }
+        queueBar.visibility = View.VISIBLE
+        for ((idx, job) in queueItems.withIndex()) {
+            val running = job.optString("state") == "running"
+            val jobId = job.optString("id")
+            val labelText = job.optString("label")
+            val chip = row().apply {
+                gravity = Gravity.CENTER_VERTICAL
+                background = roundedBox(if (running) accentBg else surfaceColor, if (running) accentBorder else borderColor, 999)
+                setPadding(dp(10), dp(5), dp(if (running) 10 else 6), dp(5))
+            }
+            chip.addView(TextView(this).apply {
+                text = if (running) "● $labelText" else labelText
+                textSize = 12f
+                setTextColor(if (running) accent else textSecondary)
+                setTypeface(null, if (running) Typeface.BOLD else Typeface.NORMAL)
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+            }, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
+            if (!running) {
+                chip.addView(TextView(this).apply {
+                    text = "✕"
+                    textSize = 12f
+                    setTextColor(textMuted)
+                    setPadding(dp(8), 0, dp(4), 0)
+                    contentDescription = "Cancel $labelText"
+                    setOnClickListener { if (!busy) cancelQueuedJob(jobId) }
+                })
+            }
+            queueChips.addView(chip, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply {
+                if (idx > 0) marginStart = dp(6)
+            })
+        }
+    }
+
+    private fun cancelQueuedJob(jobId: String) {
+        val name = account ?: return
+        val api = Api(this, settings.server)
+        request("Removing from queue…", {
+            api.json("/review/${Api.segment(name)}/queue/${Api.segment(jobId)}", "DELETE")
+            api.json("/review/${Api.segment(name)}")
+        }) {
+            data = it
+            renderReview(it, name)
+        }
+    }
+
+    private fun triggerRun(task: String) {
+        val name = account ?: return
+        val api = Api(this, settings.server)
+        request("Queuing task…", {
+            api.json("/review/${Api.segment(name)}/run/${Api.segment(task)}", "POST", JSONObject())
+            api.json("/review/${Api.segment(name)}")
+        }) {
+            data = it
+            renderReview(it, name)
+        }
+    }
+
+    private fun runsDialog() {
+        val name = account ?: return
+        val current = data ?: return
+        val rawStatus = if (name in startingAccounts) "STARTING" else current.optString("agentStatus", "STOPPED")
+        val live = rawStatus in listOf("IDLE", "BUSY", "NEEDS_HUMAN")
+        val queueItems = current.optJSONArray("queue")?.objects().orEmpty()
+        val queuedKeys = queueItems.map { it.optString("key") }.toSet()
+        val likesToday = current.optInt("likesToday", 0)
+        val likesPerDay = current.optInt("likesPerDay", 40)
+        val approvedPosts = current.optJSONArray("threads")?.objects()?.count { it.optString("status") == "approved" } ?: 0
+        val approvedComments = current.optJSONArray("comments")?.objects()?.count { it.optString("status") == "approved" } ?: 0
+        val runMessage = current.optJSONObject("run")?.optString("message").orEmpty()
+
+        val box = column().apply {
+            setBackgroundColor(surfaceColor)
+            setPadding(dp(20), dp(14), dp(20), dp(10))
+        }
+
+        // Browser status + Start / Stop
+        val statusCard = row().apply {
+            gravity = Gravity.CENTER_VERTICAL
+            background = roundedBox(surfaceAltColor, borderColor, 12)
+            setPadding(dp(12), dp(10), dp(10), dp(10))
+        }
+        statusCard.addView(View(this).apply {
+            background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(statusDotColor(rawStatus)) }
+        }, LinearLayout.LayoutParams(dp(8), dp(8)).apply { marginEnd = dp(8) })
+        statusCard.addView(TextView(this).apply {
+            text = statusHumanLabel(rawStatus)
+            textSize = 14f
+            setTextColor(textPrimary)
+            setTypeface(null, Typeface.BOLD)
+        }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+
+        lateinit var dialog: AlertDialog
+        val toggleBtn = when {
+            rawStatus == "STARTING" -> compactButton("Starting…", ghostBg, ghostBorder, textMuted) {}
+            live -> compactButton("Stop", rejectBg, rejectBorder, rejectText) {
+                dialog.dismiss()
+                stopLiveAccount(name)
+            }
+            else -> compactButton("Start", approveBg, approveBorder, approveText) {
+                dialog.dismiss()
+                startLiveAccount(name)
+            }
+        }
+        statusCard.addView(toggleBtn)
+        box.addView(statusCard, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+
+        if (runMessage.isNotBlank()) {
+            box.addView(TextView(this).apply {
+                text = runMessage
+                textSize = 12.5f
+                setTextColor(textSecondary)
+                setLineSpacing(0f, 1.2f)
+            }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(8) })
+        }
+
+        // Find section
+        box.addView(label("Find", 12.5f, textMuted, bold = true), LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(14); bottomMargin = dp(6) })
+        val findRow = row()
+        val findTasks = listOf("content" to "Posts", "comments" to "Comments", "follows" to "Accounts")
+        for ((idx, pair) in findTasks.withIndex()) {
+            val (task, title) = pair
+            val inQueue = "run:$task" in queuedKeys
+            val enabled = live && !inQueue
+            val btn = styledButton(
+                if (inQueue) "$title · queued" else title,
+                if (enabled) accentBg else surfaceAltColor,
+                if (enabled) accentBorder else borderColor,
+                if (enabled) accent else textMuted,
+            ) {
+                if (enabled) {
+                    dialog.dismiss()
+                    triggerRun(task)
+                }
+            }.apply { textSize = 13f; setPadding(dp(8), dp(10), dp(8), dp(10)) }
+            findRow.addView(btn, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { if (idx > 0) marginStart = dp(6) })
+        }
+        box.addView(findRow, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+
+        // Do section (coalesces daily likes & approved counts directly into buttons)
+        box.addView(label("Do", 12.5f, textMuted, bold = true), LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(14); bottomMargin = dp(6) })
+        val doTasks = listOf(
+            Triple("likes", "Like posts · $likesToday/$likesPerDay", live && "run:likes" !in queuedKeys),
+            Triple("post", "Post carousel · $approvedPosts/5 approved", live && approvedPosts >= 5 && "run:post" !in queuedKeys),
+            Triple("postComments", "Post comments · $approvedComments approved", live && approvedComments > 0 && "run:postComments" !in queuedKeys),
+        )
+        for ((idx, triple) in doTasks.withIndex()) {
+            val (task, title, enabled) = triple
+            val inQueue = "run:$task" in queuedKeys
+            val btn = styledButton(
+                if (inQueue) "$title (queued)" else title,
+                if (enabled) ghostBg else surfaceAltColor,
+                if (enabled) ghostBorder else borderColor,
+                if (enabled) textPrimary else textMuted,
+            ) {
+                if (enabled) {
+                    dialog.dismiss()
+                    triggerRun(task)
+                }
+            }.apply { textSize = 13.5f; setPadding(dp(12), dp(10), dp(12), dp(10)) }
+            box.addView(btn, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { if (idx > 0) topMargin = dp(6) })
+        }
+
+        if (!live) {
+            box.addView(label("Start the browser above to run tasks.", 12f, textMuted), LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(8) })
+        }
+
+        if (queueItems.isNotEmpty()) {
+            box.addView(label("Queue (${queueItems.size})", 12.5f, textMuted, bold = true), LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(14); bottomMargin = dp(6) })
+            for (job in queueItems) {
+                val running = job.optString("state") == "running"
+                val jobId = job.optString("id")
+                val rowView = row().apply {
+                    gravity = Gravity.CENTER_VERTICAL
+                    background = roundedBox(surfaceAltColor, if (running) accentBorder else borderColor, 10)
+                    setPadding(dp(10), dp(8), dp(8), dp(8))
+                }
+                rowView.addView(TextView(this).apply {
+                    text = job.optString("label")
+                    textSize = 13f
+                    setTextColor(if (running) accent else textPrimary)
+                    maxLines = 1
+                    ellipsize = TextUtils.TruncateAt.END
+                }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+                rowView.addView(
+                    if (running) pill("Running", accentBg, accentBorder, accent)
+                    else compactButton("Cancel", rejectBg, rejectBorder, rejectText) {
+                        dialog.dismiss()
+                        cancelQueuedJob(jobId)
+                    },
+                    LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { marginStart = dp(8) },
+                )
+                box.addView(rowView, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { bottomMargin = dp(6) })
+            }
+        }
+
+        dialog = AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
+            .setTitle("Run · @$name")
+            .setView(ScrollView(this).apply { setBackgroundColor(surfaceColor); addView(box) })
+            .setPositiveButton("Close", null)
+            .create()
+        dialog.setOnShowListener { dialog.getButton(AlertDialog.BUTTON_POSITIVE).setTextColor(accent) }
+        dialog.show()
+    }
+
+    private fun accountSettingsDialog() {
+        val name = account ?: return
+        val current = data ?: return
+        val root = column().apply {
+            setBackgroundColor(surfaceColor)
+            setPadding(dp(16), dp(12), dp(16), dp(8))
+        }
+
+        // 3-tab segmented switcher: Persona | Notes | Schedule
+        val segTray = row().apply {
+            background = roundedBox(surfaceAltColor, borderColor, 10)
+            setPadding(dp(3), dp(3), dp(3), dp(3))
+        }
+        val paneNames = listOf("Persona", "Notes", "Schedule")
+        val panes = mutableListOf<LinearLayout>()
+        val segTabs = mutableListOf<TextView>()
+
+        fun showPane(index: Int) {
+            for (i in panes.indices) {
+                panes[i].visibility = if (i == index) View.VISIBLE else View.GONE
+                val on = i == index
+                segTabs[i].background = if (on) roundedBox(Color.parseColor("#24344B"), Color.parseColor("#3B5A84"), 8) else null
+                segTabs[i].setTextColor(if (on) textPrimary else textSecondary)
+                segTabs[i].setTypeface(null, if (on) Typeface.BOLD else Typeface.NORMAL)
+            }
+        }
+
+        for ((i, title) in paneNames.withIndex()) {
+            val tv = TextView(this).apply {
+                text = title
+                textSize = 13f
+                gravity = Gravity.CENTER
+                setPadding(dp(8), dp(8), dp(8), dp(8))
+                setOnClickListener { showPane(i) }
+            }
+            segTabs.add(tv)
+            segTray.addView(tv, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+        }
+        root.addView(segTray, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { bottomMargin = dp(12) })
+
+        // Pane 0: Persona
+        val personaPane = column()
+        val personaInput = styledInput(
+            initial = current.optString("persona"),
+            placeholder = "Describe the page's voice and niche…",
+            description = "Persona",
+            singleLine = false,
+            type = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES,
+        ).apply { minLines = 6; maxLines = 12; filters = arrayOf(InputFilter.LengthFilter(10000)) }
+        val personaStatus = label("", 12.5f, textSecondary)
+        val savePersonaBtn = styledButton("Save persona", approveBg, approveBorder, approveText) {
+            personaStatus.text = "Saving…"; personaStatus.setTextColor(accent)
+            val textVal = personaInput.text.toString()
+            agentOps.execute {
+                val res = runCatching {
+                    val api = Api(this, settings.server)
+                    api.json("/review/${Api.segment(name)}/persona", "PUT", JSONObject().put("text", textVal))
+                    api.json("/review/${Api.segment(name)}")
+                }
+                runOnUiThread {
+                    if (isDestroyed) return@runOnUiThread
+                    res.onSuccess { fresh ->
+                        personaStatus.text = "Saved"; personaStatus.setTextColor(approveText)
+                        if (account == name) { data = fresh; renderReview(fresh, name) }
+                    }.onFailure { err ->
+                        personaStatus.text = err.message ?: "Failed to save"; personaStatus.setTextColor(rejectText)
+                    }
+                }
+            }
+        }
+        personaPane.addView(personaInput)
+        personaPane.addView(savePersonaBtn, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(10) })
+        personaPane.addView(personaStatus, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(6) })
+        panes.add(personaPane)
+        root.addView(personaPane)
+
+        // Pane 1: Learned Notes
+        val notesPane = column()
+        val notesObj = current.optJSONObject("notes") ?: JSONObject()
+        val notesStateObj = notesObj.optJSONObject("state")
+        val updatedAt = notesObj.optString("updatedAt").takeIf { it.isNotBlank() && it != "null" }
+        val since = notesObj.optInt("since", 0)
+        val notesMeta = label(
+            when {
+                notesStateObj?.optBoolean("running") == true -> notesStateObj.optString("message").ifBlank { "Claude is updating the notes…" }
+                !notesStateObj?.optString("message").isNullOrBlank() -> notesStateObj!!.optString("message")
+                updatedAt != null -> {
+                    val who = if (notesObj.optString("by") == "user") "You edited" else "Claude updated"
+                    "$who ${ReviewTabs.formatTimestamp(updatedAt)} · $since new decision${if (since == 1) "" else "s"}"
+                }
+                else -> "Not generated yet · $since decision${if (since == 1) "" else "s"} so far"
+            },
+            12.5f,
+            if (notesStateObj?.optBoolean("running") == true) accent else textSecondary,
+        )
+        var notesDirty = false
+        val notesInput = styledInput(
+            initial = notesObj.optString("text"),
+            placeholder = "What Claude learned from your approvals & rejections…",
+            description = "Notes",
+            singleLine = false,
+            type = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES,
+        ).apply {
+            minLines = 7; maxLines = 12; filters = arrayOf(InputFilter.LengthFilter(4000))
+            addTextChangedListener(object : TextWatcher {
+                override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+                override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) { notesDirty = true }
+                override fun afterTextChanged(s: Editable?) {}
+            })
+        }
+        val notesBtns = row()
+        notesBtns.addView(
+            styledButton("Update AI notes", ghostBg, ghostBorder, accent) {
+                val go = {
+                    notesMeta.text = "Claude is updating the notes…"; notesMeta.setTextColor(accent)
+                    agentOps.execute {
+                        val res = runCatching {
+                            val api = Api(this, settings.server)
+                            api.json("/review/${Api.segment(name)}/notes/refresh", "POST", JSONObject())
+                            api.json("/review/${Api.segment(name)}")
+                        }
+                        runOnUiThread {
+                            if (isDestroyed) return@runOnUiThread
+                            res.onSuccess { fresh ->
+                                notesDirty = false
+                                notesMeta.text = "Updating in background…"; notesMeta.setTextColor(accent)
+                                if (account == name) { data = fresh; renderReview(fresh, name) }
+                            }.onFailure { err ->
+                                notesMeta.text = err.message ?: "Failed"; notesMeta.setTextColor(rejectText)
+                            }
+                        }
+                    }
+                }
+                if (notesDirty) {
+                    AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
+                        .setMessage("Claude will rewrite notes from your decisions and overwrite unsaved edits. Continue?")
+                        .setNegativeButton("Cancel", null)
+                        .setPositiveButton("Update") { _, _ -> go() }
+                        .show()
+                } else go()
+            }.apply { textSize = 13f },
+            LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { marginEnd = dp(8) },
+        )
+        notesBtns.addView(
+            styledButton("Save notes", approveBg, approveBorder, approveText) {
+                notesMeta.text = "Saving…"; notesMeta.setTextColor(accent)
+                val textVal = notesInput.text.toString()
+                agentOps.execute {
+                    val res = runCatching {
+                        val api = Api(this, settings.server)
+                        api.json("/review/${Api.segment(name)}/notes", "PUT", JSONObject().put("text", textVal))
+                        api.json("/review/${Api.segment(name)}")
+                    }
+                    runOnUiThread {
+                        if (isDestroyed) return@runOnUiThread
+                        res.onSuccess { fresh ->
+                            notesDirty = false
+                            notesMeta.text = "Saved"; notesMeta.setTextColor(approveText)
+                            if (account == name) { data = fresh; renderReview(fresh, name) }
+                        }.onFailure { err ->
+                            notesMeta.text = err.message ?: "Failed"; notesMeta.setTextColor(rejectText)
+                        }
+                    }
+                }
+            }.apply { textSize = 13f },
+            LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f),
+        )
+        notesPane.addView(notesMeta, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { bottomMargin = dp(6) })
+        notesPane.addView(notesInput)
+        notesPane.addView(notesBtns, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(10) })
+        panes.add(notesPane)
+        root.addView(notesPane)
+
+        // Pane 2: Cron Schedule + nextRuns
+        val schedulePane = column()
+        schedulePane.addView(label("Cron (min hr day mon dow). Blank = off.", 12f, textMuted), LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { bottomMargin = dp(8) })
+        val scheduleObj = current.optJSONObject("schedule") ?: JSONObject()
+        val nextObj = current.optJSONObject("nextRuns") ?: JSONObject()
+        val cronInputs = linkedMapOf<String, EditText>()
+        val nextLabels = linkedMapOf<String, TextView>()
+        for ((task, taskLabel) in ReviewTabs.SCHEDULE_TASKS) {
+            val headRow = row().apply { gravity = Gravity.CENTER_VERTICAL }
+            headRow.addView(TextView(this).apply {
+                text = taskLabel
+                textSize = 13f
+                setTextColor(textPrimary)
+                setTypeface(null, Typeface.BOLD)
+            }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+            val nextIso = nextObj.optString(task).takeIf { it.isNotBlank() && it != "null" }
+            val nextTv = TextView(this).apply {
+                text = ReviewTabs.formatNextRun(nextIso)
+                textSize = 11.5f
+                setTextColor(if (nextIso != null) accent else textMuted)
+            }
+            nextLabels[task] = nextTv
+            headRow.addView(nextTv)
+            schedulePane.addView(headRow, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(6) })
+
+            val input = styledInput(
+                initial = scheduleObj.optString(task),
+                placeholder = "off (e.g. 0 10,19 * * *)",
+                description = "$taskLabel schedule",
+                singleLine = true,
+                type = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS,
+            ).apply {
+                typeface = Typeface.MONOSPACE
+                textSize = 13f
+                setPadding(dp(10), dp(8), dp(10), dp(8))
+            }
+            cronInputs[task] = input
+            schedulePane.addView(input, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(3) })
+        }
+        val schedStatus = label("", 12.5f, textSecondary)
+        schedulePane.addView(
+            styledButton("Save schedule", approveBg, approveBorder, approveText) {
+                schedStatus.text = "Saving…"; schedStatus.setTextColor(accent)
+                val payload = JSONObject()
+                cronInputs.forEach { (k, v) -> payload.put(k, v.text.toString().trim()) }
+                agentOps.execute {
+                    val res = runCatching {
+                        val api = Api(this, settings.server)
+                        val saved = api.json("/review/${Api.segment(name)}/schedule", "PUT", JSONObject().put("schedule", payload))
+                        val fresh = api.json("/review/${Api.segment(name)}")
+                        saved to fresh
+                    }
+                    runOnUiThread {
+                        if (isDestroyed) return@runOnUiThread
+                        res.onSuccess { (saved, fresh) ->
+                            val newSched = saved.optJSONObject("schedule")
+                            val newNext = saved.optJSONObject("nextRuns")
+                            for ((task, _) in ReviewTabs.SCHEDULE_TASKS) {
+                                cronInputs[task]?.setText(newSched?.optString(task).orEmpty())
+                                val iso = newNext?.optString(task)?.takeIf { it.isNotBlank() && it != "null" }
+                                nextLabels[task]?.text = ReviewTabs.formatNextRun(iso)
+                                nextLabels[task]?.setTextColor(if (iso != null) accent else textMuted)
+                            }
+                            schedStatus.text = "Saved"; schedStatus.setTextColor(approveText)
+                            if (account == name) { data = fresh; renderReview(fresh, name) }
+                        }.onFailure { err ->
+                            schedStatus.text = err.message ?: "Invalid cron"; schedStatus.setTextColor(rejectText)
+                        }
+                    }
+                }
+            },
+            LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(12) },
+        )
+        schedulePane.addView(schedStatus, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(6) })
+        panes.add(schedulePane)
+        root.addView(schedulePane)
+
+        showPane(0)
+
+        val dialog = AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
+            .setTitle("@$name settings")
+            .setView(ScrollView(this).apply { setBackgroundColor(surfaceColor); addView(root) })
+            .setNeutralButton("App settings") { _, _ -> settingsDialog() }
+            .setPositiveButton("Close", null)
+            .create()
+        dialog.setOnShowListener {
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setTextColor(accent)
+            dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setTextColor(textSecondary)
+        }
+        dialog.show()
     }
 
     private fun updateTabBar(selected: ReviewTab, counts: Map<ReviewTab, Int>) {
@@ -745,11 +1504,11 @@ class MainActivity : Activity() {
         dialog.show()
     }
 
-    private fun mutate(card: Card, suffix: String, body: JSONObject = JSONObject()) {
+    private fun mutate(card: Card, suffix: String, body: JSONObject = JSONObject(), method: String = "POST") {
         val name = account ?: return
         val api = Api(this, settings.server)
         request("Saving…", {
-            api.json("/review/${Api.segment(name)}/${card.kind}/${Api.segment(card.id)}$suffix", "POST", body)
+            api.json("/review/${Api.segment(name)}/${card.kind}/${Api.segment(card.id)}$suffix", method, body)
             api.json("/review/${Api.segment(name)}")
         }) {
             data = it
@@ -844,7 +1603,7 @@ class MainActivity : Activity() {
         dialog.show()
     }
 
-    private data class Card(val kind: String, val id: String, val json: String, val editJson: String = "")
+    private data class Card(val kind: String, val id: String, val json: String, val editJson: String = "", val meta: String = "")
     private inner class Holder(val box: LinearLayout) : RecyclerView.ViewHolder(box)
 
     private inner class Cards : ListAdapter<Card, Holder>(object : DiffUtil.ItemCallback<Card>() {
@@ -878,8 +1637,256 @@ class MainActivity : Activity() {
                 "threads" -> bindPost(holder, box, card, item)
                 "comments" -> bindComment(box, card, item)
                 "suggestions" -> bindFollow(box, card, item)
+                "stats_controls" -> bindStatsControls(box, item)
+                "stats_posts" -> bindStatsPosts(box, item)
+                "stats_comments" -> bindStatsComments(box, item)
+                "stats_follows" -> bindStatsFollows(box, item)
             }
         }
+    }
+
+    private fun submitStatsCards(accountStats: JSONObject?) {
+        val statsObj = accountStats?.optJSONObject(statsWindow.key)
+        val cards = mutableListOf<Card>()
+        val totalDecisions = if (statsObj != null) {
+            val p = statsObj.optJSONObject("posts")?.optJSONObject("total")
+            val c = statsObj.optJSONObject("comments")
+            val f = statsObj.optJSONObject("follows")
+            (p?.optInt("approved", 0) ?: 0) + (p?.optInt("rejected", 0) ?: 0) +
+                (c?.optInt("approved", 0) ?: 0) + (c?.optInt("rejected", 0) ?: 0) +
+                (f?.optInt("followed", 0) ?: 0) + (f?.optInt("dismissed", 0) ?: 0)
+        } else -1
+        cards.add(
+            Card(
+                "stats_controls",
+                "controls",
+                JSONObject()
+                    .put("window", statsWindow.key)
+                    .put("decisions", totalDecisions)
+                    .toString(),
+            ),
+        )
+        if (statsObj == null) {
+            cards.add(
+                Card(
+                    "empty",
+                    "stats_loading",
+                    JSONObject()
+                        .put("title", "No stats available")
+                        .put("subtitle", "Restart the igbot server and swipe down to refresh.")
+                        .toString(),
+                ),
+            )
+            adapter.submitList(cards)
+            return
+        }
+        cards.add(Card("stats_posts", "posts:${statsWindow.key}", statsObj.optJSONObject("posts")?.toString() ?: "{}"))
+        cards.add(Card("stats_comments", "comments:${statsWindow.key}", statsObj.optJSONObject("comments")?.toString() ?: "{}"))
+        cards.add(Card("stats_follows", "follows:${statsWindow.key}", statsObj.optJSONObject("follows")?.toString() ?: "{}"))
+        adapter.submitList(cards)
+    }
+
+    private fun refreshStatsView() {
+        val name = account ?: return
+        if (activeTab == ReviewTab.STATS) data?.let { renderReview(it, name) }
+    }
+
+    private fun bindStatsControls(box: LinearLayout, item: JSONObject) {
+        box.gravity = Gravity.START
+        box.setPadding(dp(14), dp(12), dp(14), dp(12))
+
+        val winRow = row().apply {
+            background = roundedBox(surfaceAltColor, borderColor, 10)
+            setPadding(dp(3), dp(3), dp(3), dp(3))
+        }
+        for (win in StatsWindow.values()) {
+            val on = win == statsWindow
+            val btn = TextView(this).apply {
+                text = win.shortLabel
+                textSize = 13f
+                gravity = Gravity.CENTER
+                setPadding(dp(8), dp(8), dp(8), dp(8))
+                setTextColor(if (on) textPrimary else textSecondary)
+                setTypeface(null, if (on) Typeface.BOLD else Typeface.NORMAL)
+                background = if (on) roundedBox(accentBg, accentBorder, 8) else null
+                setOnClickListener {
+                    if (statsWindow != win) {
+                        statsWindow = win
+                        refreshStatsView()
+                    }
+                }
+            }
+            winRow.addView(btn, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+        }
+        box.addView(winRow, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+
+        val decisions = item.optInt("decisions", -1)
+        if (decisions >= 0) {
+            box.addView(
+                TextView(this).apply {
+                    text = "${statsWindow.label} · $decisions decision${if (decisions == 1) "" else "s"}"
+                    textSize = 12.5f
+                    setTextColor(textSecondary)
+                },
+                LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(8) },
+            )
+        }
+    }
+
+    private fun statRateBadge(approved: Int, rejected: Int, okVerb: String = "approved"): TextView {
+        val pct = ReviewTabs.approvalPercent(approved, rejected)
+        return when {
+            pct == null -> pill("No decisions", surfaceAltColor, borderColor, textMuted)
+            pct >= 60 -> pill("$pct% $okVerb", approveBg, approveBorder, approveText)
+            pct >= 35 -> pill("$pct% $okVerb", warnBg, warnBorder, warnText)
+            else -> pill("$pct% $okVerb", rejectBg, rejectBorder, rejectText)
+        }
+    }
+
+    private fun addStatBarRow(
+        box: LinearLayout,
+        title: String,
+        ok: Int,
+        no: Int,
+        okLabel: String = "approved",
+        noLabel: String = "rejected",
+        topGap: Int = 12,
+    ) {
+        val header = row().apply { gravity = Gravity.CENTER_VERTICAL }
+        header.addView(TextView(this).apply {
+            text = title
+            textSize = 14f
+            setTextColor(textPrimary)
+            setTypeface(null, Typeface.BOLD)
+        }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+
+        header.addView(TextView(this).apply {
+            text = "$ok $okLabel"
+            textSize = 12.5f
+            setTextColor(if (ok > 0) approveText else textMuted)
+            setTypeface(null, if (ok > 0) Typeface.BOLD else Typeface.NORMAL)
+        })
+        header.addView(TextView(this).apply {
+            text = " · "
+            textSize = 12.5f
+            setTextColor(textMuted)
+        })
+        header.addView(TextView(this).apply {
+            text = "$no $noLabel"
+            textSize = 12.5f
+            setTextColor(if (no > 0) rejectText else textMuted)
+            setTypeface(null, if (no > 0) Typeface.BOLD else Typeface.NORMAL)
+        })
+        val pct = ReviewTabs.approvalPercent(ok, no)
+        header.addView(TextView(this).apply {
+            text = if (pct == null) "—" else "$pct%"
+            textSize = 12f
+            setTextColor(textSecondary)
+            gravity = Gravity.END
+            minWidth = dp(36)
+        }, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { marginStart = dp(6) })
+        box.addView(header, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(topGap) })
+
+        val total = ok + no
+        val track = row().apply {
+            background = roundedBox(Color.parseColor("#1D2430"), 0, 999)
+            clipToOutline = true
+        }
+        if (total > 0) {
+            if (ok > 0) {
+                track.addView(View(this).apply { setBackgroundColor(Color.parseColor("#3B8B60")) }, LinearLayout.LayoutParams(0, MATCH_PARENT, ok.toFloat()))
+            }
+            if (no > 0) {
+                track.addView(View(this).apply { setBackgroundColor(Color.parseColor("#A34754")) }, LinearLayout.LayoutParams(0, MATCH_PARENT, no.toFloat()))
+            }
+        }
+        box.addView(track, LinearLayout.LayoutParams(MATCH_PARENT, dp(6)).apply { topMargin = dp(6) })
+    }
+
+    private fun bindStatsPosts(box: LinearLayout, item: JSONObject) {
+        box.gravity = Gravity.START
+        box.setPadding(dp(16), dp(14), dp(16), dp(14))
+        val mod = item.optJSONObject("modified") ?: JSONObject()
+        val unmod = item.optJSONObject("unmodified") ?: JSONObject()
+        val tot = item.optJSONObject("total") ?: JSONObject()
+        val totOk = tot.optInt("approved", 0)
+        val totNo = tot.optInt("rejected", 0)
+
+        val head = row().apply { gravity = Gravity.CENTER_VERTICAL }
+        head.addView(TextView(this).apply {
+            text = "Posts"
+            textSize = 16.5f
+            setTextColor(textPrimary)
+            setTypeface(null, Typeface.BOLD)
+        }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+        head.addView(statRateBadge(totOk, totNo))
+        box.addView(head, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+
+        addStatBarRow(box, "Modified", mod.optInt("approved", 0), mod.optInt("rejected", 0), topGap = 14)
+        addStatBarRow(box, "Unmodified", unmod.optInt("approved", 0), unmod.optInt("rejected", 0), topGap = 12)
+        box.addView(View(this).apply { setBackgroundColor(borderColor) }, LinearLayout.LayoutParams(MATCH_PARENT, dp(1)).apply { topMargin = dp(12) })
+        addStatBarRow(box, "Total posts", totOk, totNo, topGap = 10)
+
+        val choseOrig = item.optInt("choseOriginalOverModified", 0)
+        if (choseOrig > 0) {
+            box.addView(
+                TextView(this).apply {
+                    text = "$choseOrig approved as original even though a modified version existed."
+                    textSize = 12f
+                    setTextColor(textSecondary)
+                },
+                LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(10) },
+            )
+        }
+    }
+
+    private fun bindStatsComments(box: LinearLayout, item: JSONObject) {
+        box.gravity = Gravity.START
+        box.setPadding(dp(16), dp(14), dp(16), dp(14))
+        val ok = item.optInt("approved", 0)
+        val no = item.optInt("rejected", 0)
+        val edited = item.optInt("edited", 0)
+
+        val head = row().apply { gravity = Gravity.CENTER_VERTICAL }
+        head.addView(TextView(this).apply {
+            text = "Comments"
+            textSize = 16.5f
+            setTextColor(textPrimary)
+            setTypeface(null, Typeface.BOLD)
+        }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+        head.addView(statRateBadge(ok, no))
+        box.addView(head, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+
+        addStatBarRow(box, "Drafts", ok, no, topGap = 12)
+        if (edited > 0) {
+            box.addView(
+                TextView(this).apply {
+                    text = "$edited of $ok edited before approving."
+                    textSize = 12f
+                    setTextColor(textSecondary)
+                },
+                LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(10) },
+            )
+        }
+    }
+
+    private fun bindStatsFollows(box: LinearLayout, item: JSONObject) {
+        box.gravity = Gravity.START
+        box.setPadding(dp(16), dp(14), dp(16), dp(14))
+        val ok = item.optInt("followed", 0)
+        val no = item.optInt("dismissed", 0)
+
+        val head = row().apply { gravity = Gravity.CENTER_VERTICAL }
+        head.addView(TextView(this).apply {
+            text = "Follows"
+            textSize = 16.5f
+            setTextColor(textPrimary)
+            setTypeface(null, Typeface.BOLD)
+        }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+        head.addView(statRateBadge(ok, no, "followed"))
+        box.addView(head, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+
+        addStatBarRow(box, "Suggestions", ok, no, "followed", "dismissed", topGap = 12)
     }
 
     private fun bindEmpty(box: LinearLayout, item: JSONObject) {
@@ -926,7 +1933,7 @@ class MainActivity : Activity() {
         val posts = item.getInt("posts")
         val comments = item.getInt("comments")
         val follows = item.getInt("follows")
-        val rawStatus = item.optString("status", "STOPPED")
+        val rawStatus = if (username in startingAccounts) "STARTING" else item.optString("status", "STOPPED")
         val needsHuman = item.optBoolean("needsHuman")
 
         // Header row: @username + total badge + chevron
@@ -1050,26 +2057,49 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun statusPill(status: String, suffix: String = ""): TextView {
+        val text = (if (status == "uncertain") "CHECK RESULT" else status.uppercase()) + if (suffix.isNotBlank()) " · $suffix" else ""
+        return when (status) {
+            "approved", "published", "followed" -> pill(text, approveBg, approveBorder, approveText)
+            "queued" -> pill(text, queuedBg, queuedBorder, queuedText)
+            "publishing" -> pill(text, accentBg, accentBorder, accent)
+            "uncertain" -> pill(text, warnBg, warnBorder, warnText)
+            "rejected" -> pill(text, rejectBg, rejectBorder, rejectText)
+            else -> pill(text, ghostBg, ghostBorder, textSecondary)
+        }
+    }
+
     private fun bindPost(holder: Holder, box: LinearLayout, card: Card, item: JSONObject) {
         box.gravity = Gravity.START
         box.setPadding(dp(16), dp(14), dp(16), dp(14))
 
         val acc = account ?: return
         val version = item.optInt("version")
+        val itemStatus = item.optString("status", "pending")
+        val editable = itemStatus == "pending"
+        val uncertain = itemStatus == "uncertain"
+        if (itemStatus == "approved") box.background = roundedBox(surfaceColor, approveBorder, 16)
+
         val key = "${settings.server}/$acc/${card.kind}/${card.id}/$version"
         val variantKey = "${settings.server}/$acc/${card.kind}/${card.id}"
-        val uncertain = item.optString("status") == "uncertain"
         val modified = item.optJSONObject("modified")
-        var variant = variants[variantKey] ?: item.optString("published").takeIf { it == "modified" } ?: "original"
+        var variant = if (!editable && item.optString("published").isNotBlank()) {
+            item.optString("published")
+        } else {
+            variants[variantKey] ?: item.optString("published").takeIf { it == "modified" } ?: "original"
+        }
         if (modified == null) variant = "original"
 
         val mediaList = if (variant == "modified") modified!!.optJSONArray("media") else item.optJSONArray("media")
         val media = mediaList?.optJSONObject(0)
         val isVideo = media?.optString("kind") == "video"
 
-        // Top metadata bar: badge + source link
+        // Top metadata bar: coalesced type + slide badge + status pill + source link
         val topRow = row().apply { gravity = Gravity.CENTER_VERTICAL }
-        val badgeLabel = if (isVideo) "REEL" else "POST"
+        val fromCount = card.meta.toIntOrNull() ?: 1
+        val slideNum = item.optInt("slide", 0)
+        val kindBase = if (isVideo) "REEL" else "POST"
+        val badgeLabel = if (fromCount > 1 && slideNum > 0) "$kindBase · $slideNum/$fromCount" else if (fromCount > 1) "$kindBase · $fromCount saved" else kindBase
         topRow.addView(
             pill(
                 badgeLabel,
@@ -1078,9 +2108,10 @@ class MainActivity : Activity() {
                 if (isVideo) Color.parseColor("#C9B2FF") else ghostText,
             ),
         )
-        if (uncertain) {
+        if (itemStatus != "pending") {
+            val extra = if (itemStatus in listOf("approved", "published") && item.optString("published").isNotBlank()) item.optString("published") else ""
             topRow.addView(
-                pill("CHECK RESULT", warnBg, warnBorder, warnText),
+                statusPill(itemStatus, extra),
                 LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { marginStart = dp(6) },
             )
         }
@@ -1090,8 +2121,8 @@ class MainActivity : Activity() {
         }
         box.addView(topRow, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
 
-        // Segmented Original / Modified toggle when a modified version exists
-        if (modified != null) {
+        // Segmented Original / Modified toggle when a modified version exists and item is pending
+        if (modified != null && editable) {
             val toggleTray = row().apply {
                 background = roundedBox(surfaceAltColor, borderColor, 10)
                 setPadding(dp(3), dp(3), dp(3), dp(3))
@@ -1204,6 +2235,30 @@ class MainActivity : Activity() {
 
         if (uncertain) {
             bindUncertainActions(box, card, version)
+        } else if (itemStatus == "approved") {
+            item.optString("caption").takeIf { it.isNotBlank() }?.let { cap ->
+                box.addView(TextView(this).apply {
+                    text = "Caption: $cap"
+                    textSize = 13.5f
+                    setTextColor(textPrimary)
+                    background = roundedBox(surfaceAltColor, borderColor, 10)
+                    setPadding(dp(10), dp(8), dp(10), dp(8))
+                }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(10) })
+            }
+            box.addView(
+                styledButton("Unapprove", ghostBg, ghostBorder, warnText) {
+                    if (!busy) mutate(card, "/unapprove", JSONObject().put("version", version))
+                },
+                LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(10) },
+            )
+        } else if (!editable) {
+            item.optString("caption").takeIf { it.isNotBlank() }?.let { cap ->
+                box.addView(TextView(this).apply {
+                    text = "Caption: $cap"
+                    textSize = 13.5f
+                    setTextColor(textSecondary)
+                }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(8) })
+            }
         } else {
             val edit = styledInput(
                 initial = drafts[key] ?: item.optString("caption"),
@@ -1297,16 +2352,19 @@ class MainActivity : Activity() {
 
         val acc = account ?: return
         val version = item.optInt("version")
+        val itemStatus = item.optString("status", "pending")
+        val editable = itemStatus == "pending"
         val key = "${settings.server}/$acc/${card.kind}/${card.id}/$version"
-        val uncertain = item.optString("status") == "uncertain"
+        val uncertain = itemStatus == "uncertain"
+        if (itemStatus == "approved") box.background = roundedBox(surfaceColor, approveBorder, 16)
 
-        // Top metadata bar: origin pill + View post link
+        // Top metadata bar: origin pill + status pill + View post link
         val topRow = row().apply { gravity = Gravity.CENTER_VERTICAL }
         val originLabel = ReviewTabs.originLabel(item.optString("origin"))
         topRow.addView(pill(originLabel, ghostBg, ghostBorder, ghostText))
-        if (uncertain) {
+        if (itemStatus != "pending") {
             topRow.addView(
-                pill("CHECK RESULT", warnBg, warnBorder, warnText),
+                statusPill(itemStatus),
                 LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { marginStart = dp(6) },
             )
         }
@@ -1356,6 +2414,28 @@ class MainActivity : Activity() {
 
         if (uncertain) {
             bindUncertainActions(box, card, version)
+        } else if (itemStatus == "approved") {
+            box.addView(TextView(this).apply {
+                text = item.optString("text")
+                textSize = 14f
+                setTextColor(textPrimary)
+                background = roundedBox(surfaceAltColor, borderColor, 10)
+                setPadding(dp(12), dp(10), dp(12), dp(10))
+            }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(10) })
+            box.addView(
+                styledButton("Unapprove", ghostBg, ghostBorder, warnText) {
+                    if (!busy) mutate(card, "/unapprove", JSONObject().put("version", version))
+                },
+                LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(10) },
+            )
+        } else if (!editable) {
+            box.addView(TextView(this).apply {
+                text = item.optString("text")
+                textSize = 14f
+                setTextColor(textSecondary)
+                background = roundedBox(surfaceAltColor, borderColor, 10)
+                setPadding(dp(12), dp(10), dp(12), dp(10))
+            }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(10) })
         } else {
             val edit = styledInput(
                 initial = drafts[key] ?: item.optString("text"),
@@ -1379,13 +2459,19 @@ class MainActivity : Activity() {
             actions.addView(
                 styledButton("Reject", rejectBg, rejectBorder, rejectText) {
                     if (!busy) mutate(card, "/reject", JSONObject().put("version", version))
-                },
-                LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { marginEnd = dp(8) },
+                }.apply { textSize = 13.5f },
+                LinearLayout.LayoutParams(0, WRAP_CONTENT, 0.9f).apply { marginEnd = dp(6) },
+            )
+            actions.addView(
+                styledButton("Save", ghostBg, ghostBorder, ghostText) {
+                    if (!busy) mutate(card, "", JSONObject().put("version", version).put("text", edit.text.toString()), method = "PATCH")
+                }.apply { textSize = 13.5f },
+                LinearLayout.LayoutParams(0, WRAP_CONTENT, 0.85f).apply { marginEnd = dp(6) },
             )
             actions.addView(
                 styledButton("Approve", approveBg, approveBorder, approveText) {
                     if (!busy) mutate(card, "/approve", JSONObject().put("version", version).put("text", edit.text.toString()))
-                },
+                }.apply { textSize = 13.5f },
                 LinearLayout.LayoutParams(0, WRAP_CONTENT, 1.25f),
             )
             box.addView(actions, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(12) })
@@ -1396,16 +2482,26 @@ class MainActivity : Activity() {
         box.gravity = Gravity.START
         box.setPadding(dp(16), dp(14), dp(16), dp(14))
 
+        val followStatus = item.optString("status", "pending")
+        val isQueued = followStatus == "pending" && card.meta == "queued"
+
         val head = row().apply { gravity = Gravity.CENTER_VERTICAL }
         val whoStack = column().apply { layoutParams = LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f) }
-        whoStack.addView(TextView(this).apply {
+        val whoRow = row().apply { gravity = Gravity.CENTER_VERTICAL }
+        whoRow.addView(TextView(this).apply {
             text = "@${card.id}"
             textSize = 17.5f
             setTextColor(textPrimary)
             setTypeface(null, Typeface.BOLD)
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
-        })
+        }, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT))
+        if (isQueued) {
+            whoRow.addView(statusPill("queued"), LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { marginStart = dp(8) })
+        } else if (followStatus != "pending") {
+            whoRow.addView(statusPill(followStatus), LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { marginStart = dp(8) })
+        }
+        whoStack.addView(whoRow)
         item.optString("via").takeIf { it.isNotBlank() }?.let { via ->
             whoStack.addView(TextView(this).apply {
                 text = "Found via $via"
@@ -1447,16 +2543,18 @@ class MainActivity : Activity() {
 
         bindResultBanner(box, item)
 
-        val actions = row()
-        actions.addView(
-            styledButton("Dismiss", rejectBg, rejectBorder, rejectText) { if (!busy) mutate(card, "/dismiss") },
-            LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { marginEnd = dp(8) },
-        )
-        actions.addView(
-            styledButton("Follow", accentBg, accentBorder, accent) { if (!busy) mutate(card, "/follow") },
-            LinearLayout.LayoutParams(0, WRAP_CONTENT, 1.25f),
-        )
-        box.addView(actions, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(12) })
+        if (followStatus == "pending" && !isQueued) {
+            val actions = row()
+            actions.addView(
+                styledButton("Dismiss", rejectBg, rejectBorder, rejectText) { if (!busy) mutate(card, "/dismiss") },
+                LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f).apply { marginEnd = dp(8) },
+            )
+            actions.addView(
+                styledButton("Follow", accentBg, accentBorder, accent) { if (!busy) mutate(card, "/follow") },
+                LinearLayout.LayoutParams(0, WRAP_CONTENT, 1.25f),
+            )
+            box.addView(actions, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(12) })
+        }
     }
 
     private fun bindResultBanner(box: LinearLayout, item: JSONObject) {
@@ -1666,13 +2764,22 @@ class MainActivity : Activity() {
             ellipsize = TextUtils.TruncateAt.END
         }
         bar.addView(liveStatus, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+        liveStopButton = compactButton("Stop", rejectBg, rejectBorder, rejectText) {
+            val acc = account ?: return@compactButton
+            AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
+                .setMessage("Stop @$acc's browser?")
+                .setNegativeButton("Cancel", null)
+                .setPositiveButton("Stop") { _, _ -> stopLiveAccount(acc) }
+                .show()
+        }.apply { visibility = View.GONE }
+        bar.addView(liveStopButton, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { marginStart = dp(8) })
         bar.addView(
             compactButton("Reconnect", ghostBg, ghostBorder, ghostText) {
                 val acc = account ?: return@compactButton
                 disconnectLive()
                 connectLive(acc)
             },
-            LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { marginStart = dp(8) },
+            LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { marginStart = dp(6) },
         )
         panel.addView(bar, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
 
@@ -1918,8 +3025,16 @@ class MainActivity : Activity() {
 
     private fun connectLive(name: String) {
         disconnectLive()
+        if (name in startingAccounts) {
+            liveConnectedAccount = name
+            liveStopButton.visibility = View.GONE
+            setLiveIndicator(accent, "Starting @$name…")
+            showLiveOverlay("Starting @$name… you can keep using the app while it logs in.", loading = true)
+            return
+        }
         val base = settings.server
         if (base.isBlank()) {
+            liveStopButton.visibility = View.GONE
             setLiveIndicator(rejectText, "No server connected")
             showLiveOverlay("Connect to igbot on Wi-Fi first.", loading = false)
             return
@@ -1928,6 +3043,7 @@ class MainActivity : Activity() {
         liveConnectedAccount = name
         livePageW = 0
         livePageH = 0
+        liveStopButton.visibility = View.GONE
         liveImage.setImageDrawable(null)
         setLiveIndicator(accent, "Connecting to @$name…")
         showLiveOverlay("Connecting to @$name's browser…", loading = true)
@@ -1957,6 +3073,7 @@ class MainActivity : Activity() {
                 if (b64.isEmpty()) return@MonitorSocket
                 val w = parsed.optInt("width", 0)
                 val h = parsed.optInt("height", 0)
+                val pageUrl = ReviewTabs.shortUrl(parsed.optString("url"))
                 val bitmap = runCatching {
                     val bytes = Base64.decode(b64, Base64.DEFAULT)
                     BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
@@ -1967,7 +3084,11 @@ class MainActivity : Activity() {
                     livePageH = if (h > 0) h else bitmap.height
                     liveImage.setImageBitmap(bitmap)
                     liveOverlay.visibility = View.GONE
-                    setLiveIndicator(Color.parseColor("#4ADE80"), "Live · ${livePageW}×${livePageH}")
+                    liveStopButton.visibility = View.VISIBLE
+                    setLiveIndicator(
+                        Color.parseColor("#4ADE80"),
+                        if (pageUrl.isNotBlank()) "Live · $pageUrl" else "Live · ${livePageW}×${livePageH}",
+                    )
                 }
             },
             onClosed = { code, reason ->
@@ -1975,6 +3096,7 @@ class MainActivity : Activity() {
                     if (isDestroyed || token != liveGeneration) return@runOnUiThread
                     liveReady = false
                     liveSocket = null
+                    liveStopButton.visibility = View.GONE
                     if (code == 1008 || reason.contains("not running", ignoreCase = true)) {
                         setLiveIndicator(textMuted, "@$name isn't running")
                         showLiveOverlay("@$name isn't running right now.", loading = false, buttonLabel = "Start @$name") {
@@ -1993,6 +3115,7 @@ class MainActivity : Activity() {
                     if (isDestroyed || token != liveGeneration) return@runOnUiThread
                     liveReady = false
                     liveSocket = null
+                    liveStopButton.visibility = View.GONE
                     setLiveIndicator(rejectText, "Connection error")
                     showLiveOverlay(err.message ?: "Couldn't open live view.", loading = false, buttonLabel = "Retry") {
                         connectLive(name)
@@ -2005,24 +3128,57 @@ class MainActivity : Activity() {
     }
 
     private fun startLiveAccount(name: String) {
-        if (busy) return
+        if (name in startingAccounts) return
+        startingAccounts.add(name)
+        liveStopButton.visibility = View.GONE
         setLiveIndicator(accent, "Starting @$name…")
-        showLiveOverlay("Starting @$name… logging in can take up to a minute.", loading = true)
+        showLiveOverlay("Starting @$name… you can keep using the app while it logs in.", loading = true)
         val base = settings.server
-        val token = ++generation
-        busy = true
-        io.execute {
+        agentOps.execute {
             val result = runCatching { Api(this, base).postText("/agents/start", JSONObject().put("username", name), timeout = 90000) }
             runOnUiThread {
-                if (isDestroyed || token != generation) return@runOnUiThread
-                busy = false
+                startingAccounts.remove(name)
+                if (isDestroyed) return@runOnUiThread
                 result.onSuccess {
                     if (account == name && activeTab == ReviewTab.LIVE) connectLive(name)
+                    if (!busy && (account == name || account == null)) refresh()
                 }.onFailure { err ->
                     if (account == name && activeTab == ReviewTab.LIVE) {
                         setLiveIndicator(rejectText, "Start failed")
                         showLiveOverlay(err.message ?: "Couldn't start @$name.", loading = false, buttonLabel = "Try again") {
                             startLiveAccount(name)
+                        }
+                    } else {
+                        showBanner("Couldn't start @$name: ${err.message ?: "error"}", BannerKind.ERROR)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun stopLiveAccount(name: String) {
+        disconnectLive()
+        liveStopButton.visibility = View.GONE
+        setLiveIndicator(textMuted, "Stopping @$name…")
+        showLiveOverlay("Stopping @$name…", loading = true)
+        val base = settings.server
+        agentOps.execute {
+            val result = runCatching { Api(this, base).postText("/agents/stop", JSONObject().put("username", name), timeout = 20000) }
+            runOnUiThread {
+                if (isDestroyed) return@runOnUiThread
+                result.onSuccess {
+                    if (account == name && activeTab == ReviewTab.LIVE) {
+                        setLiveIndicator(textMuted, "@$name isn't running")
+                        showLiveOverlay("@$name stopped.", loading = false, buttonLabel = "Start @$name") {
+                            startLiveAccount(name)
+                        }
+                    }
+                    if (!busy && (account == name || account == null)) refresh()
+                }.onFailure { err ->
+                    if (account == name && activeTab == ReviewTab.LIVE) {
+                        setLiveIndicator(rejectText, "Stop failed")
+                        showLiveOverlay(err.message ?: "Couldn't stop @$name.", loading = false, buttonLabel = "Reconnect") {
+                            connectLive(name)
                         }
                     }
                 }

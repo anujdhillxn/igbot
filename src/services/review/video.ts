@@ -12,8 +12,10 @@ const run = promisify(execFile);
 const local = path.join(os.homedir(), '.local/bin/ffmpeg');
 const FFMPEG = process.env.FFMPEG || (fs.existsSync(local) ? local : 'ffmpeg');
 
-// The geometry changes an edit made, in order: replayed on the video before the painted layer goes on top.
+// The geometry changes an edit made, in order: replayed on the video before painted layers go on top.
 export type Geo = { op: 'crop'; box: Box } | { op: 'pad'; where: 'top' | 'bottom'; height: number };
+// A painted overlay layer, either for the whole reel or for a time window [from, to] in seconds.
+export interface TimedLayer { image: Buffer; from?: number; to?: number }
 
 // Length in seconds, read from ffmpeg's own report (no ffprobe needed); 0 if unknown.
 export async function duration(file: string) {
@@ -52,22 +54,38 @@ export async function thumbnail(file: string): Promise<Buffer> {
 export const SAMPLES = [0.05, 0.35, 0.65, 0.95];
 export async function frames(file: string) {
     const d = await duration(file);
+    const baseSeconds = d * 0.2;
     const [base, ...samples] = await Promise.all([0.2, ...SAMPLES].map(f => frameAt(file, d * f)));
-    return { base, samples, seconds: SAMPLES.map(f => d * f) };
+    return { base, baseSeconds, duration: d, samples, seconds: SAMPLES.map(f => d * f) };
 }
 
-// Replays the geometry on the whole reel, puts the painted layer (same size as the result) on top,
+function enableExpr(from?: number, to?: number): string {
+    if (from !== undefined && to !== undefined) return `:enable='between(t,${from.toFixed(3)},${to.toFixed(3)})'`;
+    if (from !== undefined) return `:enable='gte(t,${from.toFixed(3)})'`;
+    if (to !== undefined) return `:enable='lte(t,${to.toFixed(3)})'`;
+    return '';
+}
+
+// Replays the geometry on the whole reel, puts the painted layer(s) on top (whole-reel or timed),
 // and re-encodes; the audio is copied unchanged.
-export async function render(file: string, geo: Geo[], layer: Buffer): Promise<Buffer> {
+export async function render(file: string, geo: Geo[], input: Buffer | TimedLayer[]): Promise<Buffer> {
+    const layers: TimedLayer[] = Buffer.isBuffer(input) ? [{ image: input }] : input;
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'igbot-edit-'));
     try {
-        const layerFile = path.join(dir, 'layer.png'), out = path.join(dir, 'out.mp4');
-        fs.writeFileSync(layerFile, layer);
+        const out = path.join(dir, 'out.mp4');
+        const inputs = ['-i', file];
         const steps = geo.map(g => g.op === 'crop'
             ? `crop=${g.box.width}:${g.box.height}:${g.box.left}:${g.box.top}`
             : `pad=iw:ih+${g.height}:0:${g.where === 'top' ? g.height : 0}:color=black`);
-        const filter = `[0:v]${[...steps, 'null'].join(',')}[base];[base][1:v]overlay=0:0,scale=trunc(iw/2)*2:trunc(ih/2)*2,format=yuv420p[out]`;
-        await run(FFMPEG, ['-hide_banner', '-loglevel', 'error', '-y', '-i', file, '-i', layerFile, '-filter_complex', filter,
+        const chains = [`[0:v]${[...steps, 'null'].join(',')}[v0]`];
+        layers.forEach((layer, idx) => {
+            const layerFile = path.join(dir, `layer-${idx}.png`);
+            fs.writeFileSync(layerFile, layer.image);
+            inputs.push('-i', layerFile);
+            chains.push(`[v${idx}][${idx + 1}:v]overlay=0:0${enableExpr(layer.from, layer.to)}[v${idx + 1}]`);
+        });
+        chains.push(`[v${layers.length}]scale=trunc(iw/2)*2:trunc(ih/2)*2,format=yuv420p[out]`);
+        await run(FFMPEG, ['-hide_banner', '-loglevel', 'error', '-y', ...inputs, '-filter_complex', chains.join(';'),
             '-map', '[out]', '-map', '0:a?', '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '20', '-c:a', 'copy', '-movflags', '+faststart', out],
             { timeout: 10 * 60000, maxBuffer: 16 * 1024 * 1024 });
         return fs.readFileSync(out);

@@ -28,19 +28,16 @@ const json = (x: any) => ({ content: [{ type: 'text', text: JSON.stringify(x) }]
 const pause = (lo: number, hi: number) => new Promise(r => setTimeout(r, (lo + Math.random() * (hi - lo)) * 1000));
 const pageKey = (raw: string) => { const u = new URL(raw); return u.origin + u.pathname; };
 
-// Captions should look like the page posted without thinking about it. The meme is the joke;
-// the caption never explains, summarizes or tops it.
-const CAPTIONS = 'Captions are nonchalant: the page barely cares. The meme already is the joke, so the caption never explains it, summarizes it, sets it up or tries to top it. ' +
-    'Use one of these moves, and vary them across posts: no caption at all; an emoji or two that is off from the post\'s mood; a few words about something unrelated (food, weather, an errand, a passing thought); ' +
-    'words that say one thing with an emoji that says something else; a flat one-word reaction. ' +
-    'Lowercase, usually under 6 words, no punchline, no wordplay, no question to the audience, no "POV"/"me when"/"tag someone", no hashtags, no slang performance. ' +
-    'If it reads like someone trying to be funny or clever, cut it down or leave it empty. Never copy text from the post.';
+// Captions should feel effortless and in the page's voice: grounded in the post's mood
+// or a little sideways/random, never explaining the joke or posting totally stupid unrelated words.
+const CAPTIONS = 'Captions are deadpan, understated, and in the page\'s voice — similar to how we edit memes and comment: grounded in the post\'s mood or slightly sideways/random, never stupidly disconnected (no random food/weather/errand words like "soup later" or random object emojis like bread/baskets). ' +
+    'Vary across posts: a short flat reaction that fits the post; a dry, specific side-thought adjacent to the meme\'s vibe; a single fitting or subtly ironic emoji; or no caption at all. ' +
+    'Lowercase, usually under 6–8 words. Never explain, summarize, set up or try to top the meme; no "POV"/"me when"/"tag someone", no hashtags, no slang performance. Never copy text from the post.';
 
-const COMMENTS = 'Comments are nonchalant, like someone who barely looked up: never explain the joke, restate the post or try to top it. ' +
-    'Use one of these moves, and vary them across drafts: an emoji or two that is off from the post\'s mood; a few words about something unrelated; ' +
-    'words that say one thing with an emoji that says something else; a flat one-word reaction. ' +
-    'Lowercase, usually under 6 words, no punchline, no wordplay, no questions, no hashtags, no slang performance. ' +
-    'If it reads like someone trying to be funny or clever, cut it down.';
+const COMMENTS = 'Before drafting, actually look at the post itself (the image/reel and caption) and read the other comments on it to match the real vibe of the thread — without copying any existing comment. ' +
+    'Ignore spam comments when reading the thread (promo/link-in-bio/OF bots, follow-for-follow, scam replies, "first", generic emoji dumps like "🔥🔥🔥"). ' +
+    'Keep the comment grounded in the post, short and understated (lowercase, usually under 8 words): a flat relatable reaction, a small specific detail from the post, or a brief line that fits how real people are reacting. ' +
+    'Never explain the joke, restate the whole post, write generic praise, or try hard to be clever. No hashtags, no self-promotion, no slang performance.';
 
 // The user's earlier decisions, so runs follow what was approved and avoid what wasn't.
 type History = ReturnType<typeof store.history>;
@@ -129,7 +126,7 @@ const PLANS: Record<Exclude<Task, 'post' | 'postComments'>, (ctx: Ctx) => Plan> 
                 `Each saved picture is its own item; the user approves the good ones, and approved items from any posts are later posted together as carousels of 5-10. ` +
                 `Look at this account's profile and several posts first, then find content through its following list, credited creators or Explore. ` +
                 `Open each post and look at it before saving. In a carousel, save only the slides worth reposting (next_slide between them). ` +
-                `Every saved picture or reel also gets a modified version (same template and premise, a different punchline), made in the background by a separate editor: give your punchline idea as edit_idea, or leave it out to let the editor choose. For a reel only text that stays put the whole time (a caption bar) can change, not the audio. ` +
+                `Every saved picture or reel also gets a modified version (same template and premise, a different punchline), made in the background by a separate editor: give your punchline idea as edit_idea, or leave it out to let the editor choose. For a reel, fixed or timed text (caption bars, opening bubbles, or cut-by-cut text) can change, not moving text or the audio. ` +
                 `Suggest a caption for each (an empty caption is fine). ${CAPTIONS}\nAlready in the queue (avoid repeats): ${JSON.stringify(recent)}\n` +
                 taste('drafts', store.history(ctx.username), ['posted', 'rejectedItems', 'edits']),
             tools: [
@@ -188,8 +185,8 @@ const PLANS: Record<Exclude<Task, 'post' | 'postComments'>, (ctx: Ctx) => Plan> 
             `- similar: recent posts from accounts with content like this one's.\n` +
             `- feed: posts in this account's home feed.\n` +
             `- reply: answers to comments people left on @${ctx.username}'s own recent posts (open its profile, then its posts).\n` +
-            `Open and read_page each post first. ${COMMENTS} ` +
-            `No self-promotion, no "follow me", no generic praise, no emoji spam. Skip posts where a comment would be odd, and ads. ` +
+            `Open each post, look at it with observe, and read_page to inspect both the post and its existing comments (ignoring spam/bot comments). ${COMMENTS} ` +
+            `For replies, skip spam/bot comments and only reply to real people. No self-promotion, no "follow me", no generic praise, no emoji spam. Skip posts where a comment would be odd, and ads. ` +
             `Already drafted (don't repeat): ${JSON.stringify(store.listComments(ctx.username).filter(c => c.status !== 'rejected').slice(0, 30).map(c => c.target))}. ${related(ctx.username)}\n` +
             taste('comment drafts', store.history(ctx.username), ['approvedComments', 'rejectedComments']),
         tools: [

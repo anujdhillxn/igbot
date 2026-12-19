@@ -382,6 +382,23 @@ const { chromium } = require('playwright');
       assert.match(report, /Audio: aac/, 'audio kept');
       await assert.rejects((await editor.EditSession.fromBuffer(await sharp(jpg).png().toBuffer())).viewFrames(), /not a reel/);
 
+      // Time-ranged reel edits: an edit on [0, 0.9] only appears in the first half; a second edit on [1.1, 2.0] only appears in the second half.
+      const st = await editor.EditSession.openVideo(reel);
+      await st.fill({ left: 0, top: 0, width: 320, height: 50 }, '#ff0000', { from: 0, to: 0.9 });
+      await st.fill({ left: 0, top: 190, width: 320, height: 50 }, '#ffff00', { from: 1.1, to: 2.0 });
+      const customFrames = await st.viewFrames([0.3, 1.0, 1.6]);
+      assert.equal(customFrames.seconds.length, 3, 'viewFrames accepts custom timestamps');
+      const vAtEarly = await st.view(false, 'current', 0.3);
+      assert(Math.abs(vAtEarly.at - 0.3) < 0.05, 'view accepts a reel timestamp');
+      const timedOut = path.join(root, 'timed.mp4'); fs.writeFileSync(timedOut, await st.renderVideo());
+      const tpx = async (seconds, x, y) => { const { data, info } = await sharp(await video.frameAt(timedOut, seconds)).raw().toBuffer({ resolveWithObject: true }); const i = (y * info.width + x) * info.channels; return [data[i], data[i + 1], data[i + 2]]; };
+      assert(near(await tpx(0.3, 160, 25), [255, 0, 0], 45), 'red box covers top in first window');
+      assert(near(await tpx(0.3, 160, 215), [0, 0, 255], 50), 'bottom is untouched in first window');
+      assert(near(await tpx(1.6, 160, 25), [255, 255, 255], 45), 'top returns to original white bar after first window ends');
+      assert(near(await tpx(1.6, 160, 215), [255, 255, 0], 45), 'yellow box appears at bottom in second window');
+      await assert.rejects(st.fill({ left: 0, top: 0, width: 10, height: 10 }, '#000', { from: 1.5, to: 1.0 }), /End time/);
+      await assert.rejects((await editor.EditSession.fromBuffer(await sharp(jpg).png().toBuffer())).fill({ left: 0, top: 0, width: 10, height: 10 }, '#000', { from: 0, to: 1 }), /only for reels/);
+
       // Through the queue: saving a reel stores a JPEG thumbnail in metadata; editing saves one too; legacy reels backfill on GET /review/:username.
       const { saveFound } = require('../dist/services/review/collect');
       const t = await saveFound('testaccount', { bytes: fs.readFileSync(reel), kind: 'video', ext: 'mp4', caption: 'reel caption', source: 'https://www.instagram.com/reel/abc/', note: 'a reel' });
@@ -527,6 +544,45 @@ const { chromium } = require('playwright');
     await page.locator('#panel-follows .show-done').check(); await page.locator('#panel-follows .pill.dismissed').waitFor();
     assert.equal(await page.locator('#suggestion-list .card').count(), 4);
     await page.locator('#panel-follows .show-done').uncheck();
+
+    // Stats tab: verifies per-account and all-accounts decision counts + time windows.
+    {
+      const nowMs = Date.parse('2026-12-20T12:00:00Z');
+      const synthetic = store.computeStats([
+        { id: '1', username: 'x', caption: '', source: '', note: '', media: [], status: 'approved', published: 'modified', version: 1, createdAt: '2026-12-20T01:00:00Z', updatedAt: '2026-12-20T02:00:00Z', approvedAt: '2026-12-20T02:00:00Z' },
+        { id: '2', username: 'x', caption: '', source: '', note: '', media: [], status: 'published', published: 'original', hadModified: true, version: 1, createdAt: '2026-12-18T01:00:00Z', updatedAt: '2026-12-20T05:00:00Z', approvedAt: '2026-12-18T02:00:00Z' },
+        { id: '3', username: 'x', caption: '', source: '', note: '', media: [], status: 'rejected', hadModified: true, version: 1, createdAt: '2026-12-20T01:00:00Z', updatedAt: '2026-12-20T03:00:00Z', rejectedAt: '2026-12-20T03:00:00Z' },
+        { id: '4', username: 'x', caption: '', source: '', note: '', media: [], status: 'rejected', version: 1, createdAt: '2026-11-01T01:00:00Z', updatedAt: '2026-11-01T03:00:00Z', rejectedAt: '2026-11-01T03:00:00Z' },
+      ], [
+        { id: 'c1', username: 'x', target: '', origin: 'feed', context: '', text: 'ok', draft: 'orig', status: 'approved', version: 1, createdAt: '2026-12-20T01:00:00Z', updatedAt: '2026-12-20T02:00:00Z', approvedAt: '2026-12-20T02:00:00Z' },
+        { id: 'c2', username: 'x', target: '', origin: 'feed', context: '', text: 'no', status: 'rejected', version: 1, createdAt: '2026-12-15T01:00:00Z', updatedAt: '2026-12-15T02:00:00Z', rejectedAt: '2026-12-15T02:00:00Z' },
+      ], [], store.STATS_WINDOWS['24h'], nowMs);
+      assert.deepEqual(synthetic.posts.modified, { approved: 1, rejected: 1 });
+      assert.deepEqual(synthetic.posts.unmodified, { approved: 0, rejected: 0 }, 'older approved item uses approvedAt, not later publish updatedAt');
+      assert.deepEqual(synthetic.comments, { approved: 1, rejected: 0, edited: 1 });
+      const synthetic7d = store.computeStats([
+        { id: '2', username: 'x', caption: '', source: '', note: '', media: [], status: 'published', published: 'original', hadModified: true, version: 1, createdAt: '2026-12-18T01:00:00Z', updatedAt: '2026-12-20T05:00:00Z', approvedAt: '2026-12-18T02:00:00Z' },
+      ], [
+        { id: 'c2', username: 'x', target: '', origin: 'feed', context: '', text: 'no', status: 'rejected', version: 1, createdAt: '2026-12-15T01:00:00Z', updatedAt: '2026-12-15T02:00:00Z', rejectedAt: '2026-12-15T02:00:00Z' },
+      ], [], store.STATS_WINDOWS['7d'], nowMs);
+      assert.equal(synthetic7d.posts.unmodified.approved, 1);
+      assert.equal(synthetic7d.posts.choseOriginalOverModified, 1);
+      assert.equal(synthetic7d.comments.rejected, 1);
+      assert.equal(store.parseWindowMs('12h'), 12 * 3600e3);
+      assert.equal(store.parseWindowMs('all'), null);
+      assert.throws(() => store.parseWindowMs('bogus'));
+
+      const accStats = await api('/stats');
+      assert.equal(accStats.status, 200);
+      assert(accStats.data.windows['7d'].posts.modified.approved >= 1);
+
+      await tab('Stats').click();
+      await page.locator('#stats-body .card', { hasText: 'Modified' }).waitFor();
+      await page.locator('#stats-body .card', { hasText: 'Unmodified' }).waitFor();
+      await page.locator('#stats-body .card', { hasText: 'Comments' }).waitFor();
+      await page.locator('#stats-window button[data-window="all"]').click();
+      await page.locator('#stats-note', { hasText: 'All time' }).waitFor();
+    }
 
     await page.setViewportSize({ width: 390, height: 844 }); assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
     await tab('Posts').click(); await page.locator('#panel-posts .show-done').uncheck();

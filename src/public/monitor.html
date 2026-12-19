@@ -62,13 +62,13 @@
   #agent-message.error { color: #f3a8a8; }
 
   /* review tabs and lists */
-  #panel-tabs { flex: none; display: flex; border-bottom: 1px solid var(--line); padding: 0 10px; }
-  #panel-tabs button { border: 0; border-bottom: 2px solid transparent; border-radius: 0; background: none; padding: 10px 12px; color: var(--muted); }
+  #panel-tabs { flex: none; display: flex; overflow-x: auto; scrollbar-width: thin; border-bottom: 1px solid var(--line); padding: 0 10px; }
+  #panel-tabs button { flex: none; white-space: nowrap; border: 0; border-bottom: 2px solid transparent; border-radius: 0; background: none; padding: 10px 12px; color: var(--muted); }
   #panel-tabs button[aria-selected=true] { color: var(--text); border-bottom-color: var(--accent); }
   .count { display: inline-block; min-width: 18px; padding: 0 5px; border-radius: 9px; background: #2f2f2f; font-size: 11px; text-align: center; }
   .count:empty { display: none; }
   .panel { flex: 1; overflow-y: auto; padding: 12px 16px 32px; }
-  .panel-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 12px; }
+  .panel-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px 12px; margin-bottom: 12px; }
   .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(290px, 1fr)); gap: 12px; align-items: start; }
   .grid > .empty-note { grid-column: 1 / -1; }
 
@@ -89,6 +89,21 @@
   blockquote { margin: 6px 0; padding-left: 8px; border-left: 2px solid #555; color: #bbb; }
   .empty-note { color: var(--muted); font-size: 13px; padding: 20px 4px; }
   .working { color: #9bc3ff; } .error-text { color: #f3a8a8; }
+
+  /* stats tab */
+  .seg { display: inline-flex; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; background: #141414; }
+  .seg button { border: 0; border-radius: 0; background: none; padding: 5px 11px; font-size: 12px; color: var(--muted); }
+  .seg button.on { background: #24405f; color: #fff; }
+  #stats-body { display: grid; grid-template-columns: repeat(auto-fit, minmax(290px, 1fr)); gap: 12px; max-width: 1100px; align-items: start; }
+  .stat-row { margin: 10px 0 4px; }
+  .stat-label { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; font-size: 13px; margin-bottom: 5px; }
+  .stat-nums { font-size: 12px; display: flex; gap: 8px; align-items: baseline; }
+  .stat-ok { color: #8fd4a2; font-weight: 600; }
+  .stat-no { color: #f3a8a8; font-weight: 600; }
+  .stat-rate { color: var(--muted); font-size: 12px; min-width: 34px; text-align: right; }
+  .stat-bar { height: 6px; border-radius: 3px; background: #242424; overflow: hidden; display: flex; }
+  .stat-bar .ok { background: #3f7650; height: 100%; }
+  .stat-bar .no { background: #8c3d46; height: 100%; }
 
   /* settings: persona and notes beside the schedule */
   #panel-settings .settings { display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: 16px; max-width: 1200px; align-items: start; }
@@ -150,6 +165,7 @@
       <button role="tab" data-panel="posts">Posts <span class="count" id="count-posts"></span></button>
       <button role="tab" data-panel="comments">Comments <span class="count" id="count-comments"></span></button>
       <button role="tab" data-panel="follows">Follow <span class="count" id="count-follows"></span></button>
+      <button role="tab" data-panel="stats">Stats</button>
       <button role="tab" data-panel="settings">Settings</button>
       <button role="tab" data-panel="live" id="live-tab" title="The account's browser on Instagram">Live view<span class="dot" id="live-dot" hidden></span></button>
     </nav>
@@ -164,6 +180,18 @@
     <section class="panel" id="panel-follows" role="tabpanel" hidden>
       <div class="panel-head"><span class="muted">Follow follows the account right away.</span><label class="check"><input type="checkbox" class="show-done"> show done</label></div>
       <div id="suggestion-list" class="grid"></div>
+    </section>
+    <section class="panel" id="panel-stats" role="tabpanel" hidden>
+      <div class="panel-head">
+        <div class="seg" id="stats-window" role="group" aria-label="Time window">
+          <button data-window="24h">24h</button>
+          <button data-window="7d">7d</button>
+          <button data-window="30d">30d</button>
+          <button data-window="all">All</button>
+        </div>
+        <span class="muted" id="stats-note"></span>
+      </div>
+      <div id="stats-body"></div>
     </section>
     <section class="panel" id="panel-settings" role="tabpanel" hidden>
       <div class="settings">
@@ -233,12 +261,16 @@
   }
 
   // ---- panel tabs ----
+  const WINDOW_LABELS = { "24h": "Last 24 hours", "7d": "Last 7 days", "30d": "Last 30 days", all: "All time" };
   let panel = localStorage.getItem("igbot-panel") || "posts";
+  let statsWindow = localStorage.getItem("igbot-stats-window") || "7d";
+  if (!["24h", "7d", "30d", "all"].includes(statsWindow)) statsWindow = "7d";
   let ready = false; // the live view's state below exists once the page has loaded
   function showPanel(name) {
     const was = panel; panel = name; localStorage.setItem("igbot-panel", name);
     document.querySelectorAll("#panel-tabs button").forEach((b) => b.setAttribute("aria-selected", String(b.dataset.panel === name)));
     document.querySelectorAll(".panel").forEach((p) => { p.hidden = p.id !== "panel-" + name; });
+    if (name === "stats") renderStats();
     // Only the Live view tab streams the browser.
     if (ready && (was === "live") !== (name === "live")) { connect(); requestAnimationFrame(layout); if (name === "live") img.focus(); }
   }
@@ -333,6 +365,7 @@
       updateControls();
       renderQueue();
       renderReview();
+      if (panel === "stats") renderStats();
     } catch (e) { if (name === current) messageEl.textContent = e.message; }
   }
   function showAccount() {
@@ -519,6 +552,70 @@
   });
   document.querySelectorAll(".show-done").forEach((box) => box.onchange = () => {
     showDone = box.checked; document.querySelectorAll(".show-done").forEach((b) => { b.checked = showDone; }); renderReview();
+  });
+
+  // ---- stats ----
+  function statBarRow(label, ok, no, okLabel = "approved", noLabel = "rejected") {
+    const total = ok + no, pct = total ? Math.round((ok / total) * 100) : null;
+    const wrap = text("div", "", "stat-row");
+    const top = text("div", "", "stat-label");
+    top.append(text("span", label));
+    const nums = text("span", "", "stat-nums");
+    nums.append(text("span", `${ok} ${okLabel}`, "stat-ok"), text("span", `${no} ${noLabel}`, "stat-no"), text("span", pct === null ? "—" : `${pct}%`, "stat-rate"));
+    top.append(nums);
+    const bar = text("div", "", "stat-bar");
+    if (total > 0) {
+      const okEl = text("div", "", "ok"); okEl.style.width = ((ok / total) * 100) + "%";
+      const noEl = text("div", "", "no"); noEl.style.width = ((no / total) * 100) + "%";
+      bar.append(okEl, noEl);
+    }
+    wrap.append(top, bar);
+    return wrap;
+  }
+  function renderStats() {
+    document.querySelectorAll("#stats-window button").forEach((b) => b.classList.toggle("on", b.dataset.window === statsWindow));
+    const body = $("stats-body");
+    const s = reviewData?.stats?.[statsWindow];
+    if (!s) {
+      $("stats-note").textContent = "";
+      body.replaceChildren(text("p", "Loading stats…", "empty-note"));
+      return;
+    }
+    const totalDecisions = s.posts.total.approved + s.posts.total.rejected + s.comments.approved + s.comments.rejected + s.follows.followed + s.follows.dismissed;
+    $("stats-note").textContent = `${WINDOW_LABELS[statsWindow]} · ${totalDecisions} decision${totalDecisions === 1 ? "" : "s"}`;
+
+    const postsCard = text("article", "", "card");
+    const postTotal = s.posts.total.approved + s.posts.total.rejected;
+    const postPct = postTotal ? Math.round((s.posts.total.approved / postTotal) * 100) + "% approved" : "no decisions";
+    postsCard.append(head("Posts", postPct));
+    postsCard.append(
+      statBarRow("Modified", s.posts.modified.approved, s.posts.modified.rejected),
+      statBarRow("Unmodified", s.posts.unmodified.approved, s.posts.unmodified.rejected),
+      statBarRow("All posts", s.posts.total.approved, s.posts.total.rejected),
+    );
+    if (s.posts.choseOriginalOverModified > 0) {
+      postsCard.append(text("p", `${s.posts.choseOriginalOverModified} approved as original even though a modified version existed.`, "muted"));
+    }
+
+    const commentsCard = text("article", "", "card");
+    const comTotal = s.comments.approved + s.comments.rejected;
+    const comPct = comTotal ? Math.round((s.comments.approved / comTotal) * 100) + "% approved" : "no decisions";
+    commentsCard.append(head("Comments", comPct));
+    commentsCard.append(statBarRow("Comments", s.comments.approved, s.comments.rejected));
+    if (s.comments.edited > 0) {
+      commentsCard.append(text("p", `${s.comments.edited} of ${s.comments.approved} edited before approving.`, "muted"));
+    }
+
+    const followsCard = text("article", "", "card");
+    const folTotal = s.follows.followed + s.follows.dismissed;
+    const folPct = folTotal ? Math.round((s.follows.followed / folTotal) * 100) + "% followed" : "no decisions";
+    followsCard.append(head("Follows", folPct));
+    followsCard.append(statBarRow("Accounts", s.follows.followed, s.follows.dismissed, "followed", "dismissed"));
+
+    body.replaceChildren(postsCard, commentsCard, followsCard);
+  }
+  document.querySelectorAll("#stats-window button").forEach((b) => b.onclick = () => {
+    statsWindow = b.dataset.window; localStorage.setItem("igbot-stats-window", statsWindow); renderStats();
   });
 
   // ---- runs and settings ----

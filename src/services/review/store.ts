@@ -29,6 +29,8 @@ export interface Thread {
     modified?: { media: Media[]; note: string }; // an edited version of it; posting uses whichever is chosen
     published?: Variant; post?: string; // the version to post (chosen at approval), and the post it went out in
     approvedAt?: string;
+    rejectedAt?: string;
+    hadModified?: boolean;
     draftCaption?: string;   // the suggested caption, kept when the user posted a different one
     seen?: Fingerprint[];    // kept after rejection (the files are deleted), so it isn't saved again
     edits?: EditAttempt[];   // every request for a modified version, oldest first
@@ -46,6 +48,7 @@ export interface Comment {
     text: string;
     draft?: string;           // the drafted text, kept when the user changed it before approving
     approvedAt?: string;
+    rejectedAt?: string;
     status: Status; version: number; createdAt: string; updatedAt: string; result?: string;
 }
 export type SuggestionStatus = 'pending' | 'followed' | 'dismissed';
@@ -200,7 +203,8 @@ export function reject(username: string, id: string, version: unknown) {
     const before = allMedia(t);
     const seen = allMedia(t).map(m => m.fp).filter((x): x is Fingerprint => !!x);
     if (seen.length) t.seen = seen;
-    t.status = 'rejected'; t.media = []; delete t.modified;
+    if (t.modified) t.hadModified = true;
+    t.status = 'rejected'; t.rejectedAt = now(); t.media = []; delete t.modified;
     prune(t, before);
     return save(touch(t));
 }
@@ -248,7 +252,7 @@ export function unapproveComment(username: string, id: string, version: unknown)
 export function rejectComment(username: string, id: string, version: unknown) {
     const c = getComment(username, id);
     checkPending(c, version, 'rejected');
-    c.status = 'rejected';
+    c.status = 'rejected'; c.rejectedAt = now();
     return saveComment(touch(c));
 }
 
@@ -385,3 +389,100 @@ export function decisionsSince(username: string, since: string | null) {
 }
 export const accounts = () => fs.existsSync(root)
     ? fs.readdirSync(root, { withFileTypes: true }).filter(d => d.isDirectory()).map(d => d.name) : [];
+
+// ---- decision stats ----
+
+export type StatsWindow = '24h' | '7d' | '30d' | 'all';
+export const STATS_WINDOWS: Record<StatsWindow, number | null> = {
+    '24h': 24 * 60 * 60 * 1000,
+    '7d': 7 * 24 * 60 * 60 * 1000,
+    '30d': 30 * 24 * 60 * 60 * 1000,
+    all: null,
+};
+export interface DecisionBucket { approved: number; rejected: number }
+export interface AccountStats {
+    posts: {
+        modified: DecisionBucket;
+        unmodified: DecisionBucket;
+        total: DecisionBucket;
+        choseOriginalOverModified: number;
+    };
+    comments: DecisionBucket & { edited: number };
+    follows: { followed: number; dismissed: number };
+}
+
+const inWindow = (iso: string | undefined, cutoff: number | null) => {
+    if (cutoff === null) return true;
+    const t = iso ? Date.parse(iso) : NaN;
+    return Number.isFinite(t) && t >= cutoff;
+};
+
+export function computeStats(threads: Thread[], comments: Comment[], suggs: Suggestion[], windowMs: number | null, nowMs = Date.now()): AccountStats {
+    const cutoff = windowMs === null ? null : nowMs - windowMs;
+    const modified: DecisionBucket = { approved: 0, rejected: 0 };
+    const unmodified: DecisionBucket = { approved: 0, rejected: 0 };
+    let choseOriginalOverModified = 0;
+    for (const t of threads) {
+        if (approved(t.status)) {
+            if (!inWindow(t.approvedAt || t.updatedAt, cutoff)) continue;
+            if (t.published === 'modified') {
+                modified.approved++;
+            } else {
+                unmodified.approved++;
+                if (t.modified || t.hadModified || t.edits?.some(e => e.made)) choseOriginalOverModified++;
+            }
+        } else if (t.status === 'rejected') {
+            if (!inWindow(t.rejectedAt || t.updatedAt, cutoff)) continue;
+            const hadMod = t.hadModified ?? Boolean(t.modified || t.edits?.some(e => e.made));
+            if (hadMod) modified.rejected++;
+            else unmodified.rejected++;
+        }
+    }
+    const commentStats: DecisionBucket & { edited: number } = { approved: 0, rejected: 0, edited: 0 };
+    for (const c of comments) {
+        if (approved(c.status)) {
+            if (!inWindow(c.approvedAt || c.updatedAt, cutoff)) continue;
+            commentStats.approved++;
+            if (c.draft !== undefined) commentStats.edited++;
+        } else if (c.status === 'rejected') {
+            if (!inWindow(c.rejectedAt || c.updatedAt, cutoff)) continue;
+            commentStats.rejected++;
+        }
+    }
+    const follows = { followed: 0, dismissed: 0 };
+    for (const s of suggs) {
+        if (s.status !== 'followed' && s.status !== 'dismissed') continue;
+        if (!inWindow(s.handledAt || s.checkedAt, cutoff)) continue;
+        follows[s.status]++;
+    }
+    return {
+        posts: {
+            modified,
+            unmodified,
+            total: { approved: modified.approved + unmodified.approved, rejected: modified.rejected + unmodified.rejected },
+            choseOriginalOverModified,
+        },
+        comments: commentStats,
+        follows,
+    };
+}
+
+export function statsByWindows(threads: Thread[], comments: Comment[], suggs: Suggestion[], nowMs = Date.now()): Record<StatsWindow, AccountStats> {
+    return {
+        '24h': computeStats(threads, comments, suggs, STATS_WINDOWS['24h'], nowMs),
+        '7d': computeStats(threads, comments, suggs, STATS_WINDOWS['7d'], nowMs),
+        '30d': computeStats(threads, comments, suggs, STATS_WINDOWS['30d'], nowMs),
+        all: computeStats(threads, comments, suggs, null, nowMs),
+    };
+}
+
+export function parseWindowMs(raw: unknown): number | null {
+    if (raw === undefined || raw === null || raw === '' || raw === 'all') return null;
+    const s = String(raw).trim().toLowerCase();
+    if (s in STATS_WINDOWS) return STATS_WINDOWS[s as StatsWindow];
+    const m = /^(\d+(?:\.\d+)?)(h|d)$/.exec(s);
+    if (!m) throw new Error('Window must be 24h, 7d, 30d, all, or e.g. 12h / 14d');
+    const n = Number(m[1]);
+    if (!Number.isFinite(n) || n <= 0) throw new Error('Window must be positive');
+    return n * (m[2] === 'd' ? 86400e3 : 3600e3);
+}

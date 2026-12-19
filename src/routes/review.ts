@@ -38,12 +38,26 @@ async function threadsWithThumbnails(username: string) {
     return threads;
 }
 
+router.get('/:username/stats', route((req, res) => {
+    const username = req.params.username;
+    const threads = store.list(username), comments = store.listComments(username), suggs = store.suggestions(username);
+    if (req.query.window !== undefined) {
+        const ms = store.parseWindowMs(req.query.window);
+        res.json({ username, window: String(req.query.window || 'all'), stats: store.computeStats(threads, comments, suggs, ms) });
+        return;
+    }
+    res.json({ username, windows: store.statsByWindows(threads, comments, suggs) });
+}));
+
 router.get('/:username', route(async (req, res) => {
     const username = req.params.username;
     const { persona, schedule } = await settings.getSettings(username);
+    const threads = await threadsWithThumbnails(username), comments = store.listComments(username), suggestions = store.suggestions(username);
     res.json({
+        agentStatus: agents(req)[username]?.status || 'STOPPED',
         persona, schedule, nextRuns: settings.nextRuns(schedule), tasks: LABELS,
-        threads: await threadsWithThumbnails(username), comments: store.listComments(username), suggestions: store.suggestions(username),
+        threads, comments, suggestions,
+        stats: store.statsByWindows(threads, comments, suggestions),
         likesToday: store.likesSince(username, 86400000), likesPerDay: LIKES_PER_DAY,
         run: runs[username] || null, edits: editsFor(username), queue: jobs(username),
         notes: { ...store.notes(username), state: notesState[username] || null, since: store.decisionsSince(username, store.notes(username).updatedAt) },

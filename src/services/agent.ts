@@ -50,7 +50,6 @@ export const startAgent = async (
             "--disable-setuid-sandbox",
             "--no-first-run",
             "--no-sandbox",
-            "--no-zygote",
             "--deterministic-fetch",
             "--disable-features=IsolateOrigins",
             "--disable-site-isolation-trials",
@@ -70,6 +69,17 @@ export const startAgent = async (
     }
     const agent: IAgent = { browser, context, page, status: AgentStatus.STARTING };
     agents[username] = agent;
+
+    const onCrash = (why: string) => {
+        if (agents[username] !== agent || agent.status === AgentStatus.ERROR) return;
+        console.error(`[agent] @${username} ${why}; marking ERROR`);
+        agent.status = AgentStatus.ERROR;
+        cancelAll(username);
+        browser.close().catch(() => {});
+    };
+    browser.on("disconnected", () => onCrash("browser disconnected"));
+    page.on("crash", () => onCrash("page crashed"));
+    page.on("close", () => onCrash("page closed"));
 
     try {
         await installCursor(page);
