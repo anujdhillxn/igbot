@@ -1,7 +1,9 @@
 import express, { Request, Response } from 'express';
+import fs from 'fs';
 import path from 'path';
 import * as store from '../services/review/store';
 import * as settings from '../services/accountSettings';
+import * as video from '../services/review/video';
 import { editsFor, startEdit } from '../services/review/editor';
 import { instagram } from '../services/review/follow';
 import { LABELS, LIKES_PER_DAY, runs, startRun } from '../services/review/tasks';
@@ -19,12 +21,29 @@ const route = (fn: (req: Request, res: Response) => unknown) => async (req: Requ
 };
 const agents = (req: Request): Record<string, IAgent> => req.app.locals.agents;
 
+async function threadsWithThumbnails(username: string) {
+    const threads = store.list(username);
+    for (const t of threads) {
+        if (t.status === 'rejected') continue;
+        let changed = false;
+        for (const m of [...t.media, ...(t.modified?.media || [])]) {
+            if (m.kind !== 'video' || m.thumbnail) continue;
+            const file = path.join(store.threadDir(username, t.id), m.file);
+            if (!fs.existsSync(file)) continue;
+            const thumb = await video.thumbnail(file).catch(() => null);
+            if (thumb) { m.thumbnail = thumb.toString('base64'); changed = true; }
+        }
+        if (changed) store.save(t);
+    }
+    return threads;
+}
+
 router.get('/:username', route(async (req, res) => {
     const username = req.params.username;
     const { persona, schedule } = await settings.getSettings(username);
     res.json({
         persona, schedule, nextRuns: settings.nextRuns(schedule), tasks: LABELS,
-        threads: store.list(username), comments: store.listComments(username), suggestions: store.suggestions(username),
+        threads: await threadsWithThumbnails(username), comments: store.listComments(username), suggestions: store.suggestions(username),
         likesToday: store.likesSince(username, 86400000), likesPerDay: LIKES_PER_DAY,
         run: runs[username] || null, edits: editsFor(username), queue: jobs(username),
         notes: { ...store.notes(username), state: notesState[username] || null, since: store.decisionsSince(username, store.notes(username).updatedAt) },

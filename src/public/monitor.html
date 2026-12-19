@@ -24,9 +24,10 @@
   .reject { color: #f3a8a8; }
   .primary { background: #24405f; border-color: #3d6896; }
 
-  /* header: accounts and the selected agent's controls */
-  header { padding: 8px 10px; border-bottom: 1px solid var(--line); display: grid; gap: 6px; }
-  #tabs { display: flex; gap: 4px; overflow-x: auto; scrollbar-width: thin; }
+  /* page: a top bar, then the review area and, beside it, the live view */
+  body { height: 100dvh; display: flex; flex-direction: column; overflow: hidden; }
+  header { flex: none; display: flex; gap: 10px; align-items: center; padding: 8px 12px; border-bottom: 1px solid var(--line); background: var(--panel); }
+  #tabs { display: flex; gap: 4px; overflow-x: auto; scrollbar-width: thin; min-width: 0; flex: 0 1 auto; }
   .tab { flex: none; display: flex; align-items: center; gap: 6px; padding: 5px 10px; border-color: #333; background: #1a1a1a; color: #bbb; }
   .tab.on { background: #2a2a2a; border-color: #777; color: #fff; }
   .dot { width: 8px; height: 8px; border-radius: 50%; background: #555; flex: none; }
@@ -35,103 +36,112 @@
   .ERROR .dot { background: #e44; }
   .STARTING .dot, .BUSY .dot { background: #49f; }
   @keyframes pulse { to { opacity: .3; } }
-  #bar { display: flex; gap: 10px; align-items: center; justify-content: space-between; min-width: 0; }
-  #info { color: var(--muted); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+  #info { color: var(--muted); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; flex: 1; }
   #info b { color: var(--text); font-weight: 600; }
-  #agent-message { font-size: 12px; color: var(--muted); margin: 6px 0 0; }
-  #agent-message:empty { display: none; }
+  #info .needs { color: #f6c26b; }
+  header .controls { display: flex; gap: 6px; flex: none; }
+
+  #main { flex: 1; display: flex; flex-direction: column; min-height: 0; min-width: 0; }
+
+  /* what to run, and the queue */
+  #actions { flex: none; padding: 10px 16px; border-bottom: 1px solid var(--line); }
+  #runs { gap: 6px; }
+  #runs button { padding: 5px 10px; font-size: 13px; }
+  .group-label { font-size: 11px; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); margin-right: 2px; }
+  .sep { width: 1px; height: 20px; background: var(--line); margin: 0 6px; }
+  #runs-off { margin: 0; }
+  #queue { list-style: none; margin: 8px 0 0; padding: 0; display: flex; flex-wrap: wrap; gap: 6px; }
+  #queue:empty { display: none; }
+  #queue li { display: flex; align-items: center; gap: 8px; font-size: 12px; padding: 3px 4px 3px 10px; border: 1px solid var(--line); border-radius: 14px; background: #141414; max-width: 320px; }
+  #queue li.running { border-color: #3d6896; }
+  #queue .job-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #queue button { padding: 0 7px; font-size: 12px; border-radius: 10px; }
+  #agent-message, #review-message { font-size: 12px; margin: 6px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+  #agent-message:empty, #review-message:empty { display: none; }
+  #agent-message { color: var(--muted); }
   #agent-message.error { color: #f3a8a8; }
 
-  /* layout */
-  #workspace { display: grid; grid-template-columns: minmax(340px, 440px) minmax(0, 1fr); height: calc(100dvh - 78px); }
-  #review-panel { display: flex; flex-direction: column; min-height: 0; border-right: 1px solid var(--line); }
-  #browser-panel { min-width: 0; overflow: hidden; display: flex; align-items: flex-start; justify-content: center; }
-  #screen { display: block; max-width: 100%; object-fit: fill; cursor: crosshair; outline: none; }
-  #empty { display: none; margin: auto; text-align: center; color: var(--muted); padding: 40px 16px; }
-  #empty p { margin: 0 0 12px; }
-
-  /* runs strip and panel tabs */
-  #actions { padding: 10px 12px; border-bottom: 1px solid var(--line); background: var(--panel); }
-  #actions .row button { padding: 5px 9px; font-size: 13px; }
-  #actions [hidden] { display: none; }
-  #stop { margin-left: auto; }
-  #queue { list-style: none; margin: 8px 0 0; padding: 0; display: grid; gap: 4px; }
-  #queue:empty { display: none; }
-  #queue li { display: flex; align-items: center; gap: 8px; font-size: 12px; padding: 4px 4px 4px 8px; border: 1px solid var(--line); border-radius: 6px; background: #141414; }
-  #queue li.running { border-color: #3d6896; }
-  #queue .job-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  #actions #queue button { padding: 0 7px; font-size: 12px; }
-  #review-message { margin: 8px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; min-height: 1em; }
-  #panel-tabs { display: flex; border-bottom: 1px solid var(--line); padding: 0 6px; }
-  #panel-tabs button { border: 0; border-bottom: 2px solid transparent; border-radius: 0; background: none; padding: 9px 10px; color: var(--muted); }
+  /* review tabs and lists */
+  #panel-tabs { flex: none; display: flex; border-bottom: 1px solid var(--line); padding: 0 10px; }
+  #panel-tabs button { border: 0; border-bottom: 2px solid transparent; border-radius: 0; background: none; padding: 10px 12px; color: var(--muted); }
   #panel-tabs button[aria-selected=true] { color: var(--text); border-bottom-color: var(--accent); }
   .count { display: inline-block; min-width: 18px; padding: 0 5px; border-radius: 9px; background: #2f2f2f; font-size: 11px; text-align: center; }
   .count:empty { display: none; }
-  .panel { flex: 1; overflow-y: auto; padding: 10px 12px 24px; }
-  .panel-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px; }
+  .panel { flex: 1; overflow-y: auto; padding: 12px 16px 32px; }
+  .panel-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 12px; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(290px, 1fr)); gap: 12px; align-items: start; }
+  .grid > .empty-note { grid-column: 1 / -1; }
 
   /* cards */
-  .card { border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; margin: 10px 0; background: #141414; }
+  .card { border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; background: #141414; min-width: 0; }
   .card-head { display: flex; justify-content: space-between; gap: 8px; align-items: center; margin-bottom: 8px; }
   .card-head b { font-size: 13px; }
   .pill { font-size: 11px; padding: 1px 7px; border-radius: 9px; background: #2a2a2a; color: #bbb; white-space: nowrap; }
   .pill.uncertain { background: #4a3510; color: #f6c26b; } .pill.queued { background: #2b2b45; color: #bdbdf5; } .pill.approved { background: #1f3b29; color: #8fd4a2; } .pill.publishing { background: #1d3550; color: #9bc3ff; } .pill.published { background: #1f3b29; color: #8fd4a2; }
   .pill.followed { background: #1f3b29; color: #8fd4a2; }
+  .card p { margin: 6px 0; }
   .card textarea { margin: 8px 0 4px; }
   .card .row { margin-top: 8px; }
   .card > button { margin-bottom: 8px; font-size: 12px; padding: 3px 9px; }
   .card details { margin-top: 8px; } .card summary { cursor: pointer; color: var(--muted); font-size: 12px; }
-  .media-list { display: flex; gap: 8px; overflow-x: auto; }
-  .media-item { flex: 0 0 160px; }
-  .media-item img, .media-item video { width: 160px; height: 180px; object-fit: contain; background: #080808; border-radius: 4px; display: block; }
-  .media-item button { width: 100%; margin-top: 4px; padding: 3px; font-size: 12px; }
   .card.approved { border-color: #3f7650; }
-  .item-media img, .item-media video { width: 100%; height: 220px; object-fit: contain; background: #080808; border-radius: 4px; display: block; }
+  .item-media img, .item-media video { width: 100%; height: 260px; object-fit: contain; background: #080808; border-radius: 4px; display: block; }
   blockquote { margin: 6px 0; padding-left: 8px; border-left: 2px solid #555; color: #bbb; }
-  .suggestion { padding: 10px 0; border-bottom: 1px solid var(--line); }
-  .suggestion p { margin: 6px 0; }
   .empty-note { color: var(--muted); font-size: 13px; padding: 20px 4px; }
   .working { color: #9bc3ff; } .error-text { color: #f3a8a8; }
 
-  /* settings */
-  #panel-settings h3 { margin: 18px 0 4px; font-size: 14px; }
-  #persona { min-height: 120px; margin-top: 6px; }
-  #notes { min-height: 160px; margin-top: 6px; font-size: 13px; }
-  #panel-settings > .row { margin-top: 8px; }
+  /* settings: persona and notes beside the schedule */
+  #panel-settings .settings { display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: 16px; max-width: 1200px; align-items: start; }
+  #panel-settings h3 { margin: 0 0 4px; font-size: 14px; }
+  #panel-settings .card > p.muted { margin: 4px 0 8px; }
+  #persona { min-height: 160px; }
+  #notes { min-height: 200px; font-size: 13px; }
   .cron-row { display: grid; grid-template-columns: 120px 1fr; gap: 2px 8px; align-items: center; margin: 8px 0; }
   .cron-row span { grid-column: 2; }
   .cron { font: 13px ui-monospace, monospace !important; padding: 6px 8px !important; }
 
-  @media (max-width: 750px) {
-    #workspace { display: flex; flex-direction: column; height: auto; }
-    #review-panel { border-right: 0; }
+  /* live view: the account's browser, scaled to fit the tab */
+  #panel-live { display: flex; flex-direction: column; overflow: hidden; padding: 0; }
+  #live-head { flex: none; display: flex; align-items: center; gap: 8px; padding: 8px 16px; border-bottom: 1px solid var(--line); }
+  #live-where { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #browser-panel { flex: 1; min-height: 0; overflow: hidden; display: flex; align-items: flex-start; justify-content: center; padding: 10px; background: #0c0c0c; }
+  #screen { display: block; max-width: 100%; object-fit: fill; cursor: crosshair; outline: none; border-radius: 4px; }
+  #screen:focus { box-shadow: 0 0 0 2px #3d6896; }
+  #empty { display: none; margin: auto; text-align: center; color: var(--muted); padding: 40px 16px; }
+  #empty p { margin: 0; }
+  #panel-tabs .dot { display: inline-block; margin-left: 4px; vertical-align: middle; }
+
+  @media (max-width: 900px) {
+    body { height: auto; overflow: visible; }
+    header { flex-wrap: wrap; }
     .panel { overflow: visible; }
-    #browser-panel { height: 60vh; border-top: 1px solid var(--line); }
+    #panel-live { height: 70vh; }
   }
 </style>
 </head>
 <body>
 <header>
   <div id="tabs" aria-label="Accounts"></div>
-  <div id="bar">
-    <div id="info">loading…</div>
+  <div id="info">loading…</div>
+  <div class="controls">
+    <button id="start" class="primary">Start</button>
+    <button id="stop" class="reject" hidden>Stop</button>
   </div>
 </header>
-<main id="workspace">
-  <aside id="review-panel">
+<main id="main">
     <div id="actions">
-      <div class="row" id="start-row">
-        <button id="start" class="primary">Start</button>
-      </div>
       <div class="row" id="runs">
-        <button data-run="content">Find posts</button>
-        <button data-run="comments">Draft comments</button>
-        <button data-run="follows">Find accounts</button>
+        <span class="group-label">Find</span>
+        <button data-run="content" title="Look for memes to repost">Posts</button>
+        <button data-run="comments" title="Draft comments for you to approve">Comments</button>
+        <button data-run="follows" title="Look for similar accounts to follow">Accounts</button>
+        <span class="sep"></span>
+        <span class="group-label">Do</span>
         <button data-run="likes">Like posts</button>
         <button data-run="post" title="Post a carousel of 5–10 approved pictures now">Post carousel</button>
         <button data-run="postComments" title="Post up to 5 approved comments now">Post comments</button>
-        <button id="stop" class="reject">Stop</button>
       </div>
+      <p id="runs-off" class="muted">Start the account to run anything.</p>
       <ol id="queue" aria-label="Queue"></ol>
       <p id="agent-message" role="status"></p>
       <p id="review-message" class="muted" role="status"></p>
@@ -141,42 +151,55 @@
       <button role="tab" data-panel="comments">Comments <span class="count" id="count-comments"></span></button>
       <button role="tab" data-panel="follows">Follow <span class="count" id="count-follows"></span></button>
       <button role="tab" data-panel="settings">Settings</button>
+      <button role="tab" data-panel="live" id="live-tab" title="The account's browser on Instagram">Live view<span class="dot" id="live-dot" hidden></span></button>
     </nav>
     <section class="panel" id="panel-posts" role="tabpanel">
       <div class="panel-head"><span class="muted" id="posts-note">Approve what to post. Post carousel posts 5–10 approved at a time, oldest first.</span><label class="check"><input type="checkbox" class="show-done"> show done</label></div>
-      <div id="threads"></div>
+      <div id="threads" class="grid"></div>
     </section>
     <section class="panel" id="panel-comments" role="tabpanel" hidden>
       <div class="panel-head"><span class="muted" id="comments-note">Approved comments go out on the Post comments schedule.</span><label class="check"><input type="checkbox" class="show-done"> show done</label></div>
-      <div id="comments"></div>
+      <div id="comments" class="grid"></div>
     </section>
     <section class="panel" id="panel-follows" role="tabpanel" hidden>
       <div class="panel-head"><span class="muted">Follow follows the account right away.</span><label class="check"><input type="checkbox" class="show-done"> show done</label></div>
-      <div id="suggestion-list"></div>
+      <div id="suggestion-list" class="grid"></div>
     </section>
     <section class="panel" id="panel-settings" role="tabpanel" hidden>
-      <label for="persona"><b>Persona</b></label>
-      <textarea id="persona" maxlength="10000" aria-label="Persona"></textarea>
-      <div class="row"><button id="save-persona">Save persona</button><span id="persona-status" class="muted" role="status"></span></div>
-      <h3><label for="notes">Notes</label></h3>
-      <p class="muted">What Claude has learned from your decisions: what you post, reject and rewrite, and the modified versions you ask for again. Runs and edits follow these. Claude rewrites them every 10 decisions; edit them freely.</p>
-      <textarea id="notes" maxlength="4000" aria-label="Notes" placeholder="Nothing learned yet."></textarea>
-      <div class="row"><button id="save-notes">Save notes</button><button id="refresh-notes">Update from my decisions</button><span id="notes-status" class="muted" role="status"></span></div>
-      <h3>Schedule</h3>
-      <p class="muted">Cron, server time: minute hour day month weekday. <code>0 10,19 * * *</code> is 10:00 and 19:00; <code>30 21 * * 1-5</code> is weekdays at 21:30. Empty is off.</p>
-      <div class="cron-row"><label for="cron-content">Find posts</label><input type="text" id="cron-content" class="cron" placeholder="off" spellcheck="false"><span class="muted" data-next="content"></span></div>
-      <div class="cron-row"><label for="cron-comments">Draft comments</label><input type="text" id="cron-comments" class="cron" placeholder="off" spellcheck="false"><span class="muted" data-next="comments"></span></div>
-      <div class="cron-row"><label for="cron-follows">Find accounts</label><input type="text" id="cron-follows" class="cron" placeholder="off" spellcheck="false"><span class="muted" data-next="follows"></span></div>
-      <div class="cron-row"><label for="cron-likes">Like posts</label><input type="text" id="cron-likes" class="cron" placeholder="off" spellcheck="false"><span class="muted" data-next="likes"></span></div>
-      <div class="cron-row"><label for="cron-post">Post carousel</label><input type="text" id="cron-post" class="cron" placeholder="off" spellcheck="false"><span class="muted" data-next="post"></span></div>
-      <div class="cron-row"><label for="cron-postComments">Post comments</label><input type="text" id="cron-postComments" class="cron" placeholder="off" spellcheck="false"><span class="muted" data-next="postComments"></span></div>
-      <div class="row"><button id="save-schedule">Save schedule</button><span id="schedule-status" class="muted" role="status"></span></div>
+      <div class="settings">
+        <div>
+          <div class="card">
+            <h3><label for="persona">Persona</label></h3>
+            <textarea id="persona" maxlength="10000" aria-label="Persona"></textarea>
+            <div class="row"><button id="save-persona">Save persona</button><span id="persona-status" class="muted" role="status"></span></div>
+          </div>
+          <div class="card" style="margin-top: 16px">
+            <h3><label for="notes">Notes</label></h3>
+            <p class="muted">What Claude has learned from your decisions: what you post, reject and rewrite, and the modified versions you ask for again. Runs and edits follow these. Claude rewrites them every 10 decisions; edit them freely.</p>
+            <textarea id="notes" maxlength="4000" aria-label="Notes" placeholder="Nothing learned yet."></textarea>
+            <div class="row"><button id="save-notes">Save notes</button><button id="refresh-notes">Update from my decisions</button><span id="notes-status" class="muted" role="status"></span></div>
+          </div>
+        </div>
+        <div class="card">
+          <h3>Schedule</h3>
+          <p class="muted">Cron, server time: minute hour day month weekday. <code>0 10,19 * * *</code> is 10:00 and 19:00; <code>30 21 * * 1-5</code> is weekdays at 21:30. Empty is off.</p>
+          <div class="cron-row"><label for="cron-content">Find posts</label><input type="text" id="cron-content" class="cron" placeholder="off" spellcheck="false"><span class="muted" data-next="content"></span></div>
+          <div class="cron-row"><label for="cron-comments">Draft comments</label><input type="text" id="cron-comments" class="cron" placeholder="off" spellcheck="false"><span class="muted" data-next="comments"></span></div>
+          <div class="cron-row"><label for="cron-follows">Find accounts</label><input type="text" id="cron-follows" class="cron" placeholder="off" spellcheck="false"><span class="muted" data-next="follows"></span></div>
+          <div class="cron-row"><label for="cron-likes">Like posts</label><input type="text" id="cron-likes" class="cron" placeholder="off" spellcheck="false"><span class="muted" data-next="likes"></span></div>
+          <div class="cron-row"><label for="cron-post">Post carousel</label><input type="text" id="cron-post" class="cron" placeholder="off" spellcheck="false"><span class="muted" data-next="post"></span></div>
+          <div class="cron-row"><label for="cron-postComments">Post comments</label><input type="text" id="cron-postComments" class="cron" placeholder="off" spellcheck="false"><span class="muted" data-next="postComments"></span></div>
+          <div class="row"><button id="save-schedule">Save schedule</button><span id="schedule-status" class="muted" role="status"></span></div>
+        </div>
+      </div>
     </section>
-  </aside>
-  <section id="browser-panel" aria-label="Live browser">
-    <img id="screen" tabindex="0" alt="Live account browser">
-    <div id="empty"><p id="empty-text"></p></div>
-  </section>
+    <section class="panel" id="panel-live" role="tabpanel" hidden>
+      <div id="live-head"><span id="live-where" class="muted"></span><span class="muted">Click and type on the picture to use the browser.</span></div>
+      <div id="browser-panel">
+        <img id="screen" tabindex="0" alt="Live account browser">
+        <div id="empty"><p id="empty-text"></p></div>
+      </div>
+    </section>
 </main>
 <script>
   const $ = (id) => document.getElementById(id);
@@ -190,7 +213,7 @@
   let current = decodeURIComponent(location.hash.slice(1)) || (location.pathname.split("/")[2] || "");
   let accounts = [], agentMessage = { text: "", error: false }, agentMessageTimer;
   const starting = new Set();
-  let loadedAccount = null, reviewData = null, renderedData = null, reviewRequest = 0, dirtyPersona = false, dirtyNotes = false, dirtySchedule = false, showDone = false;
+  let loadedAccount = null, reviewData = null, reviewRequest = 0, reviewFlight = null, dirtyPersona = false, dirtyNotes = false, dirtySchedule = false, showDone = false;
   const drafts = new Map(), variantPref = new Map();
 
   const text = (tag, value, cls) => { const el = document.createElement(tag); el.textContent = value; if (cls) el.className = cls; return el; };
@@ -204,17 +227,20 @@
   const queued = (key) => (reviewData?.queue || []).some((j) => j.key === key);
   const agentOf = (name = current) => accounts.find((a) => a.username === name);
   async function api(url, method = "GET", body) {
-    const response = await fetch(url, { method, headers: { "Content-Type": "application/json" }, body: body === undefined ? undefined : JSON.stringify(body) });
+    const response = await fetch(url, { signal: AbortSignal.timeout(method === "GET" ? 15000 : 120000), method, headers: { "Content-Type": "application/json" }, body: body === undefined ? undefined : JSON.stringify(body) });
     let data; try { data = await response.json(); } catch { throw new Error("igbot didn't answer. Is the server running?"); }
     if (!response.ok) throw new Error(typeof data === "string" ? data : data.message || "Request failed"); return data;
   }
 
   // ---- panel tabs ----
   let panel = localStorage.getItem("igbot-panel") || "posts";
+  let ready = false; // the live view's state below exists once the page has loaded
   function showPanel(name) {
-    panel = name; localStorage.setItem("igbot-panel", name);
+    const was = panel; panel = name; localStorage.setItem("igbot-panel", name);
     document.querySelectorAll("#panel-tabs button").forEach((b) => b.setAttribute("aria-selected", String(b.dataset.panel === name)));
     document.querySelectorAll(".panel").forEach((p) => { p.hidden = p.id !== "panel-" + name; });
+    // Only the Live view tab streams the browser.
+    if (ready && (was === "live") !== (name === "live")) { connect(); requestAnimationFrame(layout); if (name === "live") img.focus(); }
   }
   document.querySelectorAll("#panel-tabs button").forEach((b) => b.onclick = () => showPanel(b.dataset.panel));
   showPanel(panel);
@@ -250,17 +276,18 @@
     const running = !!a && a.status !== "STOPPED";
     // Stopped (or starting, or failed): only Start. Running: the runs and Stop.
     const live = running && !isStarting && a.status !== "ERROR";
-    $("start-row").hidden = live; $("runs").hidden = !live;
+    $("start").hidden = live; $("stop").hidden = !live; $("runs").hidden = !live; $("runs-off").hidden = live || !a;
+    $("runs-off").textContent = isStarting ? "Starting… runs show up once it's logged in." : "Start the account to run anything.";
     $("start").disabled = !a || isStarting;
     $("start").textContent = isStarting ? "Starting…" : a?.status === "ERROR" ? "Restart" : "Start";
     // Runs go into the account's queue; each kind can wait there once.
-    document.querySelectorAll("#runs button:not(#stop)").forEach((b) => {
+    document.querySelectorAll("#runs button").forEach((b) => {
       const inQueue = queued("run:" + b.dataset.run); b.disabled = inQueue; b.title = inQueue ? "Already in the queue" : b.dataset.title || "";
     });
     if (reviewData) document.querySelector('[data-run="likes"]').textContent = `Like posts · ${reviewData.likesToday}/${reviewData.likesPerDay}`;
     if (reviewData?.run?.message) messageEl.textContent = reviewData.run.message;
   }
-  document.querySelectorAll("#runs button:not(#stop)").forEach((b) => { b.dataset.title = b.title; });
+  document.querySelectorAll("#runs button").forEach((b) => { b.dataset.title = b.title; });
 
   // ---- review data ----
   // Once approved, an item shows the version that will be posted; while pending, the one picked on its card.
@@ -278,48 +305,62 @@
     for (const t of TASKS) document.querySelector(`[data-next="${t}"]`).textContent =
       nextRuns[t] ? "next " + new Date(nextRuns[t]).toLocaleString([], { weekday: "short", hour: "2-digit", minute: "2-digit" }) : "";
   }
-  // force: redraw even if the data is unchanged (local state changed).
-  async function loadReview(reset = false, force = false) {
+  // Polls share one request. Actions wait for it, then fetch their fresh result.
+  async function loadReview(force = false) {
+    const name = current;
+    if (reviewFlight?.name === name) {
+      await reviewFlight.promise;
+      if (!force || name !== current) return;
+      return loadReview();
+    }
+    const flight = { name, promise: fetchReview() };
+    reviewFlight = flight;
+    try { await flight.promise; } finally { if (reviewFlight === flight) reviewFlight = null; }
+  }
+  async function fetchReview() {
     const name = current, request = ++reviewRequest;
     if (!name) return;
     try {
       const data = await api(reviewBase(name)); if (name !== current || request !== reviewRequest) return;
       reviewData = data;
-      if (reset || !dirtyPersona) personaEl.value = data.persona;
-      if (reset || !dirtyNotes) { notesEl.value = data.notes.text; showNotes(data.notes); }
-      if (reset || !dirtySchedule) for (const t of TASKS) cronEl[t].value = data.schedule[t];
+      if (!dirtyPersona) personaEl.value = data.persona;
+      if (!dirtyNotes) { notesEl.value = data.notes.text; showNotes(data.notes); }
+      if (!dirtySchedule) for (const t of TASKS) cronEl[t].value = data.schedule[t];
       showNext(data.nextRuns);
       $("count-posts").textContent = data.threads.filter(needsYou).length || "";
       $("count-comments").textContent = data.comments.filter(needsYou).length || "";
       $("count-follows").textContent = data.suggestions.filter((s) => s.status === "pending").length || "";
       updateControls();
-      // Don't redraw under someone typing in a card, or when nothing changed: a redraw
-      // rebuilds every card, so pictures reload, videos restart and the list jumps.
-      const typing = ["TEXTAREA", "INPUT"].includes(document.activeElement?.tagName) && document.activeElement.closest(".card");
       renderQueue();
-      const shown = JSON.stringify([data.threads, data.comments, data.suggestions, data.edits, data.queue]);
-      if (!typing && (force || shown !== renderedData)) { renderedData = shown; renderReview(); }
+      renderReview();
     } catch (e) { if (name === current) messageEl.textContent = e.message; }
   }
   function showAccount() {
     if (loadedAccount === current) return;
-    loadedAccount = current; dirtyPersona = false; dirtyNotes = false; dirtySchedule = false; reviewData = null; renderedData = null; say(""); messageEl.textContent = ""; personaEl.value = ""; notesEl.value = "";
+    loadedAccount = current; dirtyPersona = false; dirtyNotes = false; dirtySchedule = false; reviewData = null; reviewRequest++; say(""); messageEl.textContent = ""; personaEl.value = ""; notesEl.value = "";
     for (const t of TASKS) cronEl[t].value = "";
     $("persona-status").textContent = ""; $("notes-status").textContent = ""; $("schedule-status").textContent = "";
     for (const id of ["threads", "comments", "suggestion-list", "queue", "count-posts", "count-comments", "count-follows"]) $(id).replaceChildren();
-    loadReview(true);
+    delete $("queue").dataset.signature;
+    reviewFlight = null;
+    loadReview();
   }
 
   // ---- queue: what the account will do next, in order ----
   function renderQueue() {
-    $("queue").replaceChildren(...(reviewData?.queue || []).map((j) => {
+    const jobs = reviewData?.queue || [];
+    const signature = JSON.stringify(jobs);
+    if ($("queue").dataset.signature === signature) return;
+    $("queue").dataset.signature = signature;
+    $("queue").replaceChildren(...jobs.map((j) => {
       const li = text("li", "", j.state), running = j.state === "running";
       li.append(text("span", j.label, "job-label"), text("span", running ? "running" : "waiting", running ? "muted working" : "muted"));
       if (!running) {
         const x = button("✕", async () => {
           x.disabled = true;
           try { await api(reviewBase() + "/queue/" + j.id, "DELETE"); } catch (e) { messageEl.textContent = e.message; }
-          await loadReview(false, true);
+          await loadReview(true);
+          x.disabled = false;
         });
         x.title = "Take out of the queue"; x.setAttribute("aria-label", "Cancel " + j.label); li.append(x);
       }
@@ -331,8 +372,12 @@
   function actionRow(items) {
     const row = text("div", "", "row"), all = (on) => row.querySelectorAll("button").forEach((b) => b.disabled = !on);
     for (const [label, fn, cls] of items) row.append(button(label, async () => {
-      const name = current; all(false);
-      try { await fn(); if (current === name) await loadReview(false, true); } catch (e) { if (name === current) messageEl.textContent = e.message; all(true); }
+      const name = current, card = row.closest(".card");
+      if (card?.dataset.busy) return;
+      if (card) card.dataset.busy = "true";
+      all(false);
+      try { await fn(); if (current === name) await loadReview(true); } catch (e) { if (name === current) messageEl.textContent = e.message; }
+      finally { if (card) delete card.dataset.busy; all(true); if (name === current) renderReview(); }
     }, cls));
     return row;
   }
@@ -344,8 +389,8 @@
   ];
   function mediaEl(t, m, big) {
     const el = document.createElement(m.kind === "video" ? "video" : "img"); el.src = mediaUrl(t, m);
-    if (m.kind === "video") { el.controls = big; el.preload = "metadata"; el.muted = !big; }
-    else { el.alt = big ? "Picture — click for full size" : "Picture"; if (big) { el.style.cursor = "zoom-in"; el.onclick = () => window.open(el.src, "_blank", "noopener"); } }
+    if (m.kind === "video") { el.controls = big; el.preload = "metadata"; el.muted = !big; if (m.thumbnail) el.poster = "data:image/jpeg;base64," + m.thumbnail; }
+    else { el.loading = "lazy"; el.decoding = "async"; el.alt = big ? "Picture — click for full size" : "Picture"; if (big) { el.style.cursor = "zoom-in"; el.onclick = () => window.open(el.src, "_blank", "noopener"); } }
     return el;
   }
   function threadCard(t) {
@@ -387,6 +432,8 @@
         if (edit?.message) card.append(text("p", edit.message, "muted error-text"));
         const box = document.createElement("details"); box.append(text("summary", t.modified ? "Ask Claude for another modified version" : "Make a modified version"));
         const input = document.createElement("textarea"); input.rows = 2; input.maxLength = 500; input.setAttribute("aria-label", "What to change");
+        const instruction = draftOf("edit", t, ""); input.value = instruction.text;
+        input.oninput = () => { instruction.text = input.value; };
         input.placeholder = "What to change (optional), e.g. “punchline about exams”. Leave empty and Claude picks one.";
         box.append(input, actionRow([["Ask Claude to edit", async () => { await api(url + "/edit", "POST", { mediaId: t.media[0].id, instruction: input.value }); variantPref.set(key, "modified"); }]]));
         card.append(box);
@@ -419,7 +466,31 @@
     if (!reviewData) return;
     const fill = (id, items, make, emptyText) => {
       const el = $(id), sorted = items.map((x, i) => [x, i]).sort((a, b) => rank(a[0]) - rank(b[0]) || a[1] - b[1]).map((x) => x[0]);
-      el.replaceChildren(...sorted.map(make)); if (!items.length) el.append(text("p", emptyText, "empty-note"));
+      const existing = new Map([...el.children].map((node) => [node.dataset.key, node]));
+      const wanted = new Set();
+      let cursor = el.firstElementChild;
+      for (const item of sorted) {
+        const key = item.id || item.username;
+        const signature = JSON.stringify([item, id === "threads" ? [itemVariant(item), reviewData.edits?.[item.id],
+          reviewData.threads.filter((t) => t.source === item.source).length] : id === "suggestion-list" ? queued("follow:" + item.username) : null]);
+        let node = existing.get(key);
+        const editing = node?.contains(document.activeElement) && ["INPUT", "TEXTAREA"].includes(document.activeElement.tagName);
+        if (!node || (node.dataset.signature !== signature && !editing && !node.dataset.busy)) {
+          const next = make(item);
+          next.dataset.key = key; next.dataset.signature = signature;
+          // Keep playback and expanded editor state when this card's status changes.
+          const oldMedia = node?.querySelector(".item-media"), newMedia = next.querySelector(".item-media");
+          if (oldMedia && newMedia && oldMedia.firstChild.src === newMedia.firstChild.src) newMedia.replaceWith(oldMedia);
+          if (node?.querySelector("details")?.open && next.querySelector("details")) next.querySelector("details").open = true;
+          if (node) { if (cursor === node) cursor = next; node.replaceWith(next); }
+          node = next;
+        }
+        wanted.add(node);
+        if (node !== cursor) el.insertBefore(node, cursor);
+        cursor = node.nextElementSibling;
+      }
+      for (const node of [...el.children]) if (!wanted.has(node)) node.remove();
+      if (!items.length) el.append(text("p", emptyText, "empty-note"));
     };
     const approvedItems = reviewData.threads.filter((t) => t.status === "approved").length, approvedComments = reviewData.comments.filter((c) => c.status === "approved").length;
     $("posts-note").textContent = `${approvedItems} approved. Post carousel posts 5–10 approved at a time, oldest first${approvedItems < 5 ? `; it needs ${5 - approvedItems} more` : ""}.`;
@@ -427,7 +498,7 @@
     fill("threads", reviewData.threads.filter((t) => showDone || open(t)), threadCard, "Nothing to review. Find posts looks for memes to repost.");
     fill("comments", reviewData.comments.filter((c) => showDone || open(c)), commentCard, "No comment drafts. Draft comments writes some for you to approve.");
     fill("suggestion-list", reviewData.suggestions.filter((s) => showDone || s.status === "pending"), (s) => {
-      const box = text("div", "", "suggestion"), top = text("div", "", "card-head"), who = text("span", "");
+      const box = text("article", "", "card"), top = text("div", "", "card-head"), who = text("span", "");
       who.append(link("@" + s.username, "https://www.instagram.com/" + encodeURIComponent(s.username) + "/"));
       if (s.via) who.append(text("span", " · " + s.via, "muted"));
       top.append(who); if (s.status !== "pending") top.append(text("span", s.status, "pill " + s.status));
@@ -442,6 +513,10 @@
       return box;
     }, "No suggestions yet. Find accounts looks for similar ones.");
   }
+  // Apply deferred changes once typing ends, without delaying other cards.
+  document.addEventListener("focusout", (event) => {
+    if (event.target.matches("textarea, input") && event.target.closest(".card")) setTimeout(renderReview, 0);
+  });
   document.querySelectorAll(".show-done").forEach((box) => box.onchange = () => {
     showDone = box.checked; document.querySelectorAll(".show-done").forEach((b) => { b.checked = showDone; }); renderReview();
   });
@@ -450,7 +525,7 @@
   document.querySelectorAll("[data-run]").forEach((b) => b.onclick = async () => {
     try {
       if (dirtyPersona || dirtyNotes) throw new Error("Save your persona and notes first (Settings).");
-      await api(reviewBase() + "/run/" + b.dataset.run, "POST", {}); await loadReview(false, true);
+      await api(reviewBase() + "/run/" + b.dataset.run, "POST", {}); await loadReview(true);
     } catch (e) { messageEl.textContent = e.message; }
   });
   personaEl.oninput = () => { dirtyPersona = true; $("persona-status").textContent = "Unsaved"; };
@@ -492,24 +567,28 @@
   const proto = location.protocol === "https:" ? "wss" : "ws";
   let ws = null, pageW = 0, pageH = 0, live = false;
   const send = (m) => ws && ws.readyState === 1 && ws.send(JSON.stringify(m));
-  const space = () => ({ width: $("browser-panel").clientWidth, height: Math.max(120, $("browser-panel").clientHeight) });
-  const fit = () => send({ type: "resize", ...space() });
-  const layout = () => { img.style.maxHeight = space().height + "px"; };
+  // The page keeps the agent's own size (Instagram's desktop layout, which the runs
+  // rely on); the live view shows it scaled down to fit.
+  const layout = () => { const p = $("browser-panel"); img.style.maxHeight = Math.max(120, p.clientHeight - 16) + "px"; };
+
 
   function showInfo() {
     const a = agentOf();
-    if (!a) { info.textContent = current ? `${current}: unknown account` : "no accounts"; return; }
-    const where = a.url ? " · " + a.url.split("?")[0].replace(/^https:\/\/(www\.)?/, "") : "";
+    if (!a) { info.textContent = current ? `${current}: unknown account` : "no accounts"; $("live-where").textContent = ""; return; }
+    const where = a.url ? a.url.split("?")[0].replace(/^https:\/\/(www\.)?/, "") : "";
     const name = document.createElement("b"); name.textContent = a.username;
-    info.replaceChildren(name, ` · ${starting.has(a.username) ? STATUS.STARTING : STATUS[a.status] || a.status}${live ? " · live" : ""}${where}`);
+    const status = text("span", starting.has(a.username) ? STATUS.STARTING : STATUS[a.status] || a.status, a.status === "NEEDS_HUMAN" ? "needs" : "");
+    info.replaceChildren(name, " · ", status);
+    $("live-where").textContent = (live ? "● live · " : "") + where; $("live-where").title = where;
+    $("live-tab").className = a.status; $("live-dot").hidden = a.status !== "NEEDS_HUMAN";
   }
   function connect() {
     if (ws) { ws.onclose = null; ws.close(); ws = null; }
     live = false; pageW = pageH = 0; img.removeAttribute("src");
     const a = agentOf();
-    if (!a || a.status === "STOPPED") {
+    if (document.hidden || panel !== "live" || !a || a.status === "STOPPED") {
       img.style.display = "none"; $("empty").style.display = "block";
-      $("empty-text").textContent = a ? `${a.username} isn't running. Start it from the panel on the left.` : "Pick an account.";
+      $("empty-text").textContent = a ? `${a.username} isn't running. Start it from the top bar.` : "Pick an account.";
       showInfo(); return;
     }
     img.style.display = "block"; $("empty").style.display = "none";
@@ -517,11 +596,12 @@
     const sock = new WebSocket(`${proto}://${location.host}/monitor/${encodeURIComponent(current)}`);
     ws = sock;
     sock.onmessage = (e) => {
+      if (ws !== sock) return;
       const f = JSON.parse(e.data);
-      if (!fitted) { fitted = true; live = true; fit(); showInfo(); }
+      if (!fitted) { fitted = true; live = true; showInfo(); layout(); }
       pageW = f.width; pageH = f.height;
       img.style.aspectRatio = `${pageW} / ${pageH}`;
-      img.src = "data:image/jpeg;base64," + f.data;
+      img.src = `data:${f.mime || "image/png"};base64,` + f.data;
     };
     sock.onclose = () => { if (ws === sock) { live = false; showInfo(); setTimeout(() => ws === sock && connect(), 3000); } };
   }
@@ -532,17 +612,24 @@
     renderTabs(); connect();
   }
   function renderTabs() {
-    $("tabs").replaceChildren(...accounts.map((a) => {
-      const status = starting.has(a.username) ? "STARTING" : a.status;
-      const b = document.createElement("button");
-      b.className = `tab ${status}${a.username === current ? " on" : ""}`; b.title = STATUS[status] || status;
-      const dot = document.createElement("span"); dot.className = "dot";
-      b.append(dot, a.username); b.onclick = () => select(a.username);
-      return b;
-    }));
+    const tabState = JSON.stringify([current, accounts.map((a) => [a.username, a.status, starting.has(a.username)])]);
+    if ($("tabs").dataset.state !== tabState) {
+      $("tabs").dataset.state = tabState;
+      $("tabs").replaceChildren(...accounts.map((a) => {
+        const status = starting.has(a.username) ? "STARTING" : a.status;
+        const b = document.createElement("button");
+        b.className = `tab ${status}${a.username === current ? " on" : ""}`; b.title = STATUS[status] || status;
+        const dot = document.createElement("span"); dot.className = "dot";
+        b.append(dot, a.username); b.onclick = () => select(a.username);
+        return b;
+      }));
+    }
     showAccount(); showInfo(); updateControls(); layout();
   }
+  let refreshing = false;
   async function refresh() {
+    if (refreshing) return;
+    refreshing = true;
     try {
       const previousName = current, prev = agentOf();
       const nextAccounts = await api("/agents");
@@ -553,14 +640,16 @@
         current = pick ? pick.username : "";
       }
       const now = agentOf();
+      // A security check needs you in the browser: bring the live view up.
+      if (now?.status === "NEEDS_HUMAN" && (prev?.status !== "NEEDS_HUMAN" || previousName !== current) && panel !== "live") showPanel("live");
       renderTabs();
       // Reconnect when the chosen agent starts or stops.
-      if (!ws || previousName !== current || (prev && now && (prev.status === "STOPPED") !== (now.status === "STOPPED"))) connect();
+      if ((panel === "live" && !ws) || previousName !== current || (prev && now && (prev.status === "STOPPED") !== (now.status === "STOPPED"))) connect();
     } catch (e) { info.textContent = "can't reach igbot"; }
+    finally { refreshing = false; }
   }
 
-  let resizeTimer;
-  const onResize = () => { layout(); clearTimeout(resizeTimer); resizeTimer = setTimeout(fit, 300); };
+  const onResize = () => layout();
   new ResizeObserver(onResize).observe($("browser-panel"));
   window.addEventListener("resize", onResize);
   // Map a point on the shown image to the page's own coordinates.
@@ -582,9 +671,14 @@
     else send({ type: "key", key: e.key });
   });
 
+  ready = true;
   refresh();
-  setInterval(refresh, 3000);
-  setInterval(() => loadReview(), 5000);
+  setInterval(() => { if (!document.hidden) refresh(); }, 3000);
+  setInterval(() => { if (!document.hidden) loadReview(); }, 5000);
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) { if (ws) { ws.onclose = null; ws.close(); ws = null; } }
+    else { refresh(); loadReview(); if (panel === "live") connect(); }
+  });
 </script>
 </body>
 </html>

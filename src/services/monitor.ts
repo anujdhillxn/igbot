@@ -1,5 +1,5 @@
 import http from "http";
-import { Page } from "playwright";
+import { CDPSession, Page } from "playwright";
 import { WebSocket, WebSocketServer } from "ws";
 import { IAgent } from "../types/logic";
 
@@ -25,12 +25,37 @@ const watch = (page: Page, ws: WebSocket) => {
     // The viewer's screen sets the page size while they watch; the agent's own
     // size comes back when they leave.
     const original = page.viewportSize();
-    const fit = (width: number, height: number) => {
+    let cdp: CDPSession | null = null;
+    const activeCdp = (): CDPSession | null => cdp;
+    let cssSize = original;
+    let currentScale = 1;
+    let open = true;
+    let lastFrame = "";
+    let resizing = Promise.resolve();
+    const fit = (width: number, height: number, dpr = 1) => {
         if (!Number.isFinite(width) || !Number.isFinite(height)) return Promise.resolve();
-        return page.setViewportSize({
-            width: Math.round(Math.min(2560, Math.max(320, width))),
-            height: Math.round(Math.min(1600, Math.max(400, height))),
-        });
+        const w = Math.round(Math.min(2560, Math.max(320, width)));
+        const h = Math.round(Math.min(1600, Math.max(400, height)));
+        const scale = Number.isFinite(dpr) ? Math.min(3, Math.max(1, dpr)) : 1;
+        resizing = resizing.then(async () => {
+            if (!open) return;
+            cssSize = { width: w, height: h };
+            currentScale = scale;
+            await page.setViewportSize({ width: w, height: h });
+            if (scale > 1) {
+                cdp = cdp || await page.context().newCDPSession(page);
+                await cdp.send("Emulation.setDeviceMetricsOverride", {
+                    width: w,
+                    height: h,
+                    deviceScaleFactor: scale,
+                    mobile: false,
+                });
+            } else if (cdp) {
+                await cdp.send("Emulation.clearDeviceMetricsOverride").catch(() => {});
+            }
+            lastFrame = "";
+        }).catch(() => {});
+        return resizing;
     };
 
     ws.on("message", (data) => {
@@ -47,24 +72,37 @@ const watch = (page: Page, ws: WebSocket) => {
             case "scroll": return ignore(page.mouse.wheel(msg.x, msg.y));
             case "key": return ignore(page.keyboard.press(msg.key));
             case "text": return ignore(page.keyboard.insertText(msg.text));
-            case "resize": return ignore(fit(msg.width, msg.height));
+            case "resize": return ignore(fit(msg.width, msg.height, msg.dpr));
         }
     });
 
     // Screenshots of the page itself rather than Chrome's screencast, which
     // captures the window and stops lining up with clicks once it's resized.
-    let open = true;
-    let lastFrame = "";
     (async () => {
         while (open && ws.readyState === ws.OPEN) {
             const started = Date.now();
             try {
-                const shot = await page.screenshot({ type: "jpeg", quality: 75, timeout: 5000, animations: "allow", caret: "initial" });
-                const data = shot.toString("base64");
-                const size = page.viewportSize();
-                if (data !== lastFrame && size) {
+                // Drop capture work while a slow viewer still has a frame queued.
+                // Otherwise old screenshots accumulate and interactions appear frozen.
+                if (ws.bufferedAmount > 0) {
+                    await new Promise((r) => setTimeout(r, 100));
+                    continue;
+                }
+                await resizing;
+                if (!open || ws.readyState !== WebSocket.OPEN) break;
+                const session = activeCdp();
+                let data: string;
+                if (currentScale > 1 && session) {
+                    const shot = await session.send("Page.captureScreenshot", { format: "png" });
+                    data = shot.data;
+                } else {
+                    const shot = await page.screenshot({ type: "png", timeout: 5000, animations: "allow", caret: "initial" });
+                    data = shot.toString("base64");
+                }
+                const size = cssSize || page.viewportSize();
+                if (open && ws.readyState === WebSocket.OPEN && data !== lastFrame && size) {
                     lastFrame = data;
-                    ws.send(JSON.stringify({ data, width: size.width, height: size.height }));
+                    ws.send(JSON.stringify({ data, mime: "image/png", width: size.width, height: size.height }));
                 }
             } catch (_e) {
                 // Page busy or navigating; try again on the next tick.
@@ -76,7 +114,16 @@ const watch = (page: Page, ws: WebSocket) => {
 
     ws.on("close", () => {
         open = false;
-        if (original) page.setViewportSize(original).catch(() => {});
+        (async () => {
+            await resizing.catch(() => {});
+            const session = activeCdp();
+            if (session) {
+                await session.send("Emulation.clearDeviceMetricsOverride").catch(() => {});
+                await session.detach().catch(() => {});
+                cdp = null;
+            }
+            if (original) await page.setViewportSize(original).catch(() => {});
+        })();
     });
 };
 

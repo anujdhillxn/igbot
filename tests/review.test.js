@@ -382,13 +382,21 @@ const { chromium } = require('playwright');
       assert.match(report, /Audio: aac/, 'audio kept');
       await assert.rejects((await editor.EditSession.fromBuffer(await sharp(jpg).png().toBuffer())).viewFrames(), /not a reel/);
 
-      // Through the queue: a saved reel gets a modified reel.
-      const t = store.addMedia(store.create('testaccount', 'reel caption', 'https://www.instagram.com/reel/abc/', 'a reel'), fs.readFileSync(reel), 'video', 'mp4');
+      // Through the queue: saving a reel stores a JPEG thumbnail in metadata; editing saves one too; legacy reels backfill on GET /review/:username.
+      const { saveFound } = require('../dist/services/review/collect');
+      const t = await saveFound('testaccount', { bytes: fs.readFileSync(reel), kind: 'video', ext: 'mp4', caption: 'reel caption', source: 'https://www.instagram.com/reel/abc/', note: 'a reel' });
+      assert(t.media[0].thumbnail, 'downloaded reel saves a thumbnail in metadata');
+      assert.equal((await sharp(Buffer.from(t.media[0].thumbnail, 'base64')).metadata()).format, 'jpeg', 'saved thumbnail is a valid JPEG');
+      // Clear thumbnail to verify legacy backfill via GET /review/:username.
+      delete t.media[0].thumbnail; store.save(t);
+      const fetched = (await api('')).data.threads.find(x => x.id === t.id);
+      assert(fetched.media[0].thumbnail, 'existing reel without thumbnail is backfilled on review fetch');
       editor.startEdit('testaccount', t.id, undefined, 'reel joke', 'run');
       for (let i = 0; i < 400 && editor.edits[`testaccount/${t.id}`]; i++) await new Promise(r => setTimeout(r, 50));
       assert.equal(editor.edits[`testaccount/${t.id}`], undefined, 'the edit finished');
       const m = store.get('testaccount', t.id).modified;
       assert.equal(m.media[0].kind, 'video'); assert.match(m.media[0].file, /\.mp4$/); assert.equal(m.note, 'Modified: reel joke');
+      assert(m.media[0].thumbnail, 'modified reel saves a thumbnail in metadata');
       store.reject('testaccount', t.id, store.get('testaccount', t.id).version);
     }
 
@@ -400,7 +408,10 @@ const { chromium } = require('playwright');
     const page = await browser.newPage({ viewport: { width: 1280, height: 900 } }); const errors = []; page.on('pageerror', e => errors.push(e.message));
     page.on('dialog', d => d.accept());
     await page.goto(base + '/monitor');
-    const btn = (name) => page.getByRole('button', { name, exact: true });
+    const btn = (name) => {
+      const run = { 'Find posts': 'content', 'Draft comments': 'comments', 'Find accounts': 'follows' }[name];
+      return run ? page.locator(`[data-run="${run}"]`) : page.getByRole('button', { name, exact: true });
+    };
     const tab = (name) => page.getByRole('tab', { name: new RegExp('^' + name) });
 
     // Start/stop: only Start while stopped; the runs and Stop once running.
@@ -443,6 +454,35 @@ const { chromium } = require('playwright');
     assert.equal(await page.locator('#count-posts').textContent(), '3'); assert.equal(await page.locator('#count-comments').textContent(), '1');
     const cardOf = (x) => page.locator(`#threads .card[data-id="${x.id}"]`);
     const c1 = cardOf(p1);
+    // Polling and unrelated card changes must not discard DOM, focus, or editor drafts.
+    await c1.getByText('Make a modified version').click();
+    await c1.getByLabel('What to change').fill('keep this instruction');
+    await c1.evaluate(card => {
+      window.retainedCard = card;
+      window.retainedMedia = window.retainedCard.querySelector('.item-media').firstChild;
+      window.retainedTab = document.querySelector('#tabs button');
+    });
+    await page.evaluate(async () => { await refresh(); await loadReview(); });
+    assert(await page.evaluate(() => window.retainedCard.isConnected && window.retainedMedia.isConnected && window.retainedTab.isConnected));
+    await cardOf(p3).getByRole('button', { name: 'Approve', exact: true }).click();
+    await cardOf(p3).locator('.pill.approved').waitFor();
+    assert(await page.evaluate(() => window.retainedCard.isConnected && window.retainedMedia.isConnected));
+    assert.equal(await c1.getByLabel('What to change').inputValue(), 'keep this instruction');
+    assert(await c1.locator('details').evaluate(el => el.open));
+    await cardOf(p3).getByRole('button', { name: 'Unapprove', exact: true }).click();
+    await cardOf(p3).getByRole('button', { name: 'Approve', exact: true }).waitFor();
+    await c1.getByText('Make a modified version').click();
+
+    // Slow polling is coalesced instead of invalidating every earlier response.
+    let reviewRequests = 0;
+    await page.route('**/review/testaccount', async route => {
+      reviewRequests++;
+      await new Promise(resolve => setTimeout(resolve, 100));
+      await route.continue();
+    });
+    await page.evaluate(() => Promise.all([loadReview(), loadReview(), loadReview()]));
+    assert.equal(reviewRequests, 1);
+    await page.unroute('**/review/testaccount');
     await c1.getByText('Make a modified version').click(); await c1.getByLabel('What to change').fill('new punchline'); await c1.getByRole('button', { name: 'Ask Claude to edit' }).click();
     await c1.getByText('Claude is editing', { exact: false }).waitFor();
     await c1.getByRole('button', { name: 'Show original' }).waitFor({ timeout: 15000 });
@@ -481,11 +521,11 @@ const { chromium } = require('playwright');
     // Follow tab: only open suggestions, with Follow and Dismiss.
     await tab('Follow').click(); await page.locator('#panel-follows .show-done').uncheck();
     assert.equal(await page.locator('#count-follows').textContent(), '1');
-    await page.locator('.suggestion', { hasText: '@uipage' }).waitFor(); assert.equal(await page.locator('.suggestion').count(), 1);
+    await page.locator('#suggestion-list .card', { hasText: '@uipage' }).waitFor(); assert.equal(await page.locator('#suggestion-list .card').count(), 1);
     await btn('Follow').click(); await page.getByText('No suggestions yet.', { exact: false }).waitFor();
     assert.equal(followCalls.at(-1), 'uipage'); assert.equal(store.getSuggestion('testaccount', 'uipage').status, 'followed');
     await page.locator('#panel-follows .show-done').check(); await page.locator('#panel-follows .pill.dismissed').waitFor();
-    assert.equal(await page.locator('.suggestion').count(), 4);
+    assert.equal(await page.locator('#suggestion-list .card').count(), 4);
     await page.locator('#panel-follows .show-done').uncheck();
 
     await page.setViewportSize({ width: 390, height: 844 }); assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));

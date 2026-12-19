@@ -248,7 +248,8 @@ export function startEdit(username: string, threadId: string, mediaId: string | 
             let made: store.Media;
             if (session.video) {
                 edits[k] = { running: true, message: 'Applying the edit to the whole reel…', instruction };
-                made = store.writeMedia(fresh, await session.renderVideo(), 'video', 'mp4');
+                const thumb = (await sharp(await session.jpeg()).resize({ width: 480, withoutEnlargement: true }).jpeg({ quality: 75 }).toBuffer()).toString('base64');
+                made = store.writeMedia(fresh, await session.renderVideo(), 'video', 'mp4', undefined, thumb);
             } else {
                 const jpeg = await session.jpeg();
                 made = store.writeMedia(fresh, jpeg, 'image', 'jpg', await fingerprint(jpeg));

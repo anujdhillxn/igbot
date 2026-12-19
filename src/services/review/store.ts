@@ -19,7 +19,7 @@ export const root = path.resolve(process.env.REVIEW_DIR || './media/review');
 // pending → approved (by the user) → queued → publishing (by the posting schedule) → published, or uncertain.
 export type Status = 'pending' | 'approved' | 'queued' | 'publishing' | 'published' | 'rejected' | 'uncertain';
 export type Variant = 'original' | 'modified';
-export interface Media { id: string; file: string; kind: 'image' | 'video'; hash: string; fp?: Fingerprint; }
+export interface Media { id: string; file: string; kind: 'image' | 'video'; hash: string; fp?: Fingerprint; thumbnail?: string; }
 // One found picture or reel (an "item"). Items from anywhere can be posted together
 // as one carousel; `post` ties the items published in the same post.
 export interface Thread {
@@ -136,15 +136,15 @@ function prune(t: Thread, before: Media[]) {
 }
 const allMedia = (t: Thread) => [...t.media, ...(t.modified?.media || [])];
 
-export function writeMedia(t: Thread, bytes: Buffer, kind: Media['kind'], ext: string, fp?: Fingerprint): Media {
+export function writeMedia(t: Thread, bytes: Buffer, kind: Media['kind'], ext: string, fp?: Fingerprint, thumbnail?: string): Media {
     const id = randomUUID(), file = `${id}.${ext}`;
     fs.mkdirSync(threadDir(t.username, t.id), { recursive: true, mode: 0o700 });
     fs.writeFileSync(path.join(threadDir(t.username, t.id), file), bytes, { mode: 0o600 });
-    return { id, file, kind, hash: hashOf(bytes), ...(fp ? { fp } : {}) };
+    return { id, file, kind, hash: hashOf(bytes), ...(fp ? { fp } : {}), ...(thumbnail ? { thumbnail } : {}) };
 }
-export function addMedia(t: Thread, bytes: Buffer, kind: Media['kind'], ext: string, fp?: Fingerprint) {
+export function addMedia(t: Thread, bytes: Buffer, kind: Media['kind'], ext: string, fp?: Fingerprint, thumbnail?: string) {
     if (t.media.length) throw new Error('An item holds one picture or reel');
-    t.media.push(writeMedia(t, bytes, kind, ext, fp));
+    t.media.push(writeMedia(t, bytes, kind, ext, fp, thumbnail));
     return save(touch(t));
 }
 // The modified version is the original with one slide replaced; making another replaces it.

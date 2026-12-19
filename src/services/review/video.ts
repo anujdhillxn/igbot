@@ -30,6 +30,24 @@ export async function frameAt(file: string, seconds: number): Promise<Buffer> {
     return stdout;
 }
 
+export async function thumbnail(file: string): Promise<Buffer> {
+    const extract = async (seconds: number) => {
+        const { stdout } = await run(FFMPEG, [
+            '-hide_banner', '-loglevel', 'error',
+            '-ss', seconds.toFixed(2), '-i', file,
+            '-frames:v', '1',
+            '-vf', "scale='trunc(min(480,iw)/2)*2':-2",
+            '-f', 'image2pipe', '-vcodec', 'mjpeg', '-q:v', '6', '-',
+        ], { encoding: 'buffer', maxBuffer: 8 * 1024 * 1024, timeout: 30000 });
+        return stdout;
+    };
+    const at = await extract(0.2).catch(() => Buffer.alloc(0));
+    if (at.length) return at;
+    const first = await extract(0);
+    if (!first.length) throw new Error('Could not read a thumbnail from this reel');
+    return first;
+}
+
 // The frame Claude edits (a fifth of the way in, past any fade-in) and frames from across the reel to check against.
 export const SAMPLES = [0.05, 0.35, 0.65, 0.95];
 export async function frames(file: string) {

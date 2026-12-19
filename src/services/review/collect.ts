@@ -8,6 +8,7 @@ import { promisify } from 'util';
 const execFileAsync = promisify(execFile);
 import * as store from './store';
 import { fingerprint } from './fingerprint';
+import * as video from './video';
 
 export function postUrl(raw: string) {
     const url = new URL(raw);
@@ -21,7 +22,13 @@ export async function saveFound(username: string, x: { bytes: Buffer; kind: stor
     const same = store.findByHash(username, store.hashOf(x.bytes)) || (fp && await store.findSameMeme(username, fp));
     if (same) throw new Error(`${store.alreadyHave(same)}; not saved. Find a different one.`);
     const slide = store.list(username).filter(t => t.source === x.source).length + 1;
-    return store.addMedia(store.create(username, x.caption, x.source, x.note, slide), x.bytes, x.kind, x.ext, fp);
+    const saved = store.addMedia(store.create(username, x.caption, x.source, x.note, slide), x.bytes, x.kind, x.ext, fp);
+    if (x.kind === 'video') {
+        const m = saved.media[0];
+        const thumb = await video.thumbnail(path.join(store.threadDir(username, saved.id), m.file)).catch(() => null);
+        if (thumb) { m.thumbnail = thumb.toString('base64'); store.save(saved); }
+    }
+    return saved;
 }
 
 // Saves the picture or reel showing in the open post as a new review item. For a
