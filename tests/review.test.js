@@ -25,7 +25,11 @@ const { chromium } = require('playwright');
   const app = express(); app.use(express.json()); app.locals.agents = { testaccount: { status: 'IDLE' } };
   app.use('/review', require('../dist/routes/review').default);
   app.get('/monitor', (_req, res) => res.sendFile(path.resolve('src/public/monitor.html')));
-  app.get('/agents', (_req, res) => res.json([{ username: 'testaccount', status: 'STOPPED' }]));
+  // Stub agent list and start/stop, so the monitor's controls can be exercised.
+  const agentState = { status: 'STOPPED' }, agentCalls = [];
+  app.get('/agents', (_req, res) => res.json([{ username: 'testaccount', status: agentState.status, headless: null, url: null }]));
+  app.post('/agents/start', async (req, res) => { agentCalls.push(['start', req.body]); await new Promise(r => setTimeout(r, 300)); agentState.status = 'IDLE'; res.json('Agent started.'); });
+  app.post('/agents/stop', (req, res) => { agentCalls.push(['stop', req.body]); agentState.status = 'STOPPED'; res.json('Stopped agent testaccount'); });
   const server = await new Promise(resolve => { const s = app.listen(0, '127.0.0.1', () => resolve(s)); });
   const base = 'http://127.0.0.1:' + server.address().port;
   const api = async (url, method = 'GET', body) => {
@@ -107,32 +111,57 @@ const { chromium } = require('playwright');
     const pending = store.addMedia(store.create('testaccount', 'draft', 'https://www.instagram.com/p/another/', ''), jpg, 'image', 'jpg');
     browser = await chromium.launch({ headless: true });
     const page = await browser.newPage({ viewport: { width: 1280, height: 900 } }); const errors = []; page.on('pageerror', e => errors.push(e.message));
+    page.on('dialog', d => d.accept());
     await page.goto(base + '/monitor');
-    await page.waitForFunction(() => document.querySelector('#persona').value === 'casual cat memes');
-    await page.getByLabel('Persona', { exact: true }).fill('cats being weird'); await page.getByRole('button', { name: 'Save persona', exact: true }).click();
-    await page.locator('#persona-status', { hasText: 'Saved' }).waitFor(); assert.equal(docs.testaccount.persona, 'cats being weird');
-    await page.locator('#schedule-box summary').click();
-    assert.equal(await page.getByLabel('Find posts', { exact: true }).inputValue(), '0 10,19 * * *');
-    await page.getByLabel('Draft comments', { exact: true }).fill('15 20 * * *'); await page.getByRole('button', { name: 'Save schedule' }).click();
-    await page.locator('#schedule-status', { hasText: 'Saved' }).waitFor(); assert.equal(docs.testaccount.schedule.comments, '15 20 * * *');
-    await page.getByLabel('Draft comments', { exact: true }).fill('nonsense'); await page.getByRole('button', { name: 'Save schedule' }).click();
-    await page.locator('#schedule-status', { hasText: 'comments:' }).waitFor(); assert.equal(docs.testaccount.schedule.comments, '15 20 * * *');
-    await page.getByRole('button', { name: 'Like posts (0/40 today)', exact: true }).waitFor();
+    const btn = (name) => page.getByRole('button', { name, exact: true });
+    const tab = (name) => page.getByRole('tab', { name: new RegExp('^' + name) });
 
-    await page.getByText('Make a modified version').click(); await page.getByLabel('Modified version text').fill('new punchline'); await page.getByRole('button', { name: 'Create modified version' }).click();
-    await page.getByRole('button', { name: 'Show original' }).waitFor();
-    await page.getByRole('button', { name: 'Approve & publish modified' }).waitFor();
-    await page.getByRole('button', { name: 'Show original' }).click(); await page.getByRole('button', { name: 'Approve & publish original' }).waitFor();
+    // Start/stop: runs are disabled until the account is running.
+    await btn('Start account').waitFor(); assert(await btn('Find posts').isDisabled());
+    await page.getByLabel('headless').check(); await btn('Start').click();
+    await btn('Starting…').first().waitFor(); await btn('Stop').waitFor();
+    assert.deepEqual(agentCalls[0], ['start', { username: 'testaccount', headless: true }]);
+    await page.waitForFunction(() => !document.querySelector('[data-run="content"]').disabled);
+    await page.locator('#info', { hasText: 'idle' }).waitFor();
+    await btn('Stop').click(); await btn('Start').waitFor();
+    assert.equal(agentCalls[1][0], 'stop'); assert(await btn('Find posts').isDisabled());
+
+    // Settings tab: persona and schedule.
+    assert(!(await page.getByLabel('Persona', { exact: true }).isVisible()), 'settings are tucked away');
+    await tab('Settings').click();
+    await page.waitForFunction(() => document.querySelector('#persona').value === 'casual cat memes');
+    await page.getByLabel('Persona', { exact: true }).fill('cats being weird'); await btn('Save persona').click();
+    await page.locator('#persona-status', { hasText: 'Saved' }).waitFor(); assert.equal(docs.testaccount.persona, 'cats being weird');
+    assert.equal(await page.getByLabel('Find posts', { exact: true }).inputValue(), '0 10,19 * * *');
+    await page.getByLabel('Draft comments', { exact: true }).fill('15 20 * * *'); await btn('Save schedule').click();
+    await page.locator('#schedule-status', { hasText: 'Saved' }).waitFor(); assert.equal(docs.testaccount.schedule.comments, '15 20 * * *');
+    await page.getByLabel('Draft comments', { exact: true }).fill('nonsense'); await btn('Save schedule').click();
+    await page.locator('#schedule-status', { hasText: 'comments:' }).waitFor(); assert.equal(docs.testaccount.schedule.comments, '15 20 * * *');
+    await btn('Like posts · 0/40').waitFor();
+
+    // Posts tab: one list at a time, with pending counts.
+    await tab('Posts').click();
+    assert(!(await page.locator('#comments').isVisible()));
+    assert.equal(await page.locator('#count-posts').textContent(), '1'); assert.equal(await page.locator('#count-comments').textContent(), '1');
+    await page.getByText('Make a modified version').click(); await page.getByLabel('Modified version text').fill('new punchline'); await btn('Create modified version').click();
+    await btn('Approve & publish modified').waitFor();
+    await btn('Show original').click(); await btn('Approve & publish original').waitFor();
     assert(store.get('testaccount', pending.id).modified);
 
-    await page.getByLabel('Comment', { exact: true }).fill('rent is due'); await page.getByRole('button', { name: 'Save edits' }).last().click();
+    // Comments tab.
+    await tab('Comments').click();
+    await page.getByLabel('Comment', { exact: true }).fill('rent is due'); await btn('Save edits').click();
     for (let i = 0; i < 20 && store.getComment('testaccount', c.id).text !== 'rent is due'; i++) await new Promise(r => setTimeout(r, 100));
     assert.equal(store.getComment('testaccount', c.id).text, 'rent is due');
-    await page.getByRole('button', { name: 'Approve & post' }).waitFor();
+    await btn('Approve & post').waitFor();
+    await page.locator('#panel-comments .show-done').check(); await page.locator('#panel-comments .pill.published').waitFor();
 
     await page.setViewportSize({ width: 390, height: 844 }); assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
-    await page.screenshot({ path: '/tmp/igbot-review-mobile.png', fullPage: true }); assert.deepEqual(errors, []);
-    await page.getByRole('button', { name: 'Reject' }).first().click(); await page.getByText('No posts to review.', { exact: false }).waitFor();
-    console.log('PASS: settings (persona, cron schedule), thread edits, modified versions, approving a chosen version, rejection, comment drafts (dedupe, edit, approve, failed start, uncertain, resolve, restart recovery), monitor UI desktop/mobile.');
+    await tab('Posts').click(); await page.locator('#panel-posts .show-done').uncheck();
+    await page.screenshot({ path: '/tmp/igbot-review-mobile.png', fullPage: true });
+    await page.setViewportSize({ width: 1280, height: 900 }); await page.screenshot({ path: '/tmp/igbot-review-desktop.png' });
+    await btn('Reject').click(); await page.getByText('Nothing to review.', { exact: false }).waitFor();
+    assert.deepEqual(errors, []);
+    console.log('PASS: settings (persona, cron schedule), thread edits, modified versions, approving a chosen version, rejection, comment drafts (dedupe, edit, approve, failed start, uncertain, resolve, restart recovery), monitor UI (start/stop, tabs, settings, cards) desktop/mobile.');
   } finally { if (browser) await browser.close(); await new Promise(r => server.close(r)); fs.rmSync(root, { recursive: true, force: true }); }
 })().catch(e => { console.error(e); process.exitCode = 1; });

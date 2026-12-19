@@ -5,271 +5,415 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>igbot monitor</title>
 <style>
-  body { margin: 0; background: #111; color: #ddd; font: 14px system-ui, sans-serif; }
-  header { padding: 6px 8px 4px; border-bottom: 1px solid #333; }
+  :root { --bg: #111; --panel: #171717; --line: #2c2c2c; --text: #ddd; --muted: #8f8f8f; --accent: #9bc3ff; }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 14px system-ui, sans-serif; }
+  button, textarea, input, select { font: inherit; color: inherit; }
+  button { cursor: pointer; border: 1px solid #444; border-radius: 6px; padding: 6px 10px; background: #242424; }
+  button:hover:not(:disabled) { border-color: #666; }
+  button:disabled { opacity: .4; cursor: default; }
+  [hidden] { display: none !important; }
+  textarea, input[type=text] { width: 100%; background: #101010; border: 1px solid #3a3a3a; border-radius: 6px; padding: 8px 10px; }
+  textarea { resize: vertical; }
+  a { color: var(--accent); }
+  code { background: #222; padding: 0 3px; border-radius: 3px; }
+  .muted { color: var(--muted); font-size: 12px; }
+  .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+  .check { display: inline-flex; gap: 5px; align-items: center; color: var(--muted); font-size: 12px; cursor: pointer; }
+  .approve { background: #1f4630; border-color: #3f7650; }
+  .reject { color: #f3a8a8; }
+  .primary { background: #24405f; border-color: #3d6896; }
+
+  /* header: accounts and the selected agent's controls */
+  header { padding: 8px 10px; border-bottom: 1px solid var(--line); display: grid; gap: 6px; }
   #tabs { display: flex; gap: 4px; overflow-x: auto; scrollbar-width: thin; }
-  .tab { flex: none; display: flex; align-items: center; gap: 6px; padding: 6px 10px; border: 1px solid #333; border-radius: 6px; background: #1b1b1b; color: #ccc; cursor: pointer; font: inherit; }
-  .tab.on { background: #2b2b2b; border-color: #777; color: #fff; }
-  .dot { width: 8px; height: 8px; border-radius: 50%; background: #666; }
+  .tab { flex: none; display: flex; align-items: center; gap: 6px; padding: 5px 10px; border-color: #333; background: #1a1a1a; color: #bbb; }
+  .tab.on { background: #2a2a2a; border-color: #777; color: #fff; }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: #555; flex: none; }
   .IDLE .dot { background: #4c4; }
   .NEEDS_HUMAN .dot { background: #f90; animation: pulse 1s infinite alternate; }
   .ERROR .dot { background: #e44; }
   .STARTING .dot, .BUSY .dot { background: #49f; }
   @keyframes pulse { to { opacity: .3; } }
-  #info { padding: 4px 2px 0; color: #999; font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  #info b { color: #ddd; font-weight: 600; }
-  button, textarea { font: inherit; }
-  button { cursor: pointer; border: 1px solid #444; border-radius: 6px; padding: 7px 10px; color: #ddd; background: #242424; }
-  button:disabled { opacity: .45; cursor: default; }
-  textarea { box-sizing: border-box; width: 100%; background: #151515; color: #ddd; border: 1px solid #444; border-radius: 6px; padding: 10px; resize: vertical; }
-  a { color: #9bc3ff; }
-  #workspace { display: grid; grid-template-columns: minmax(320px, 420px) minmax(0, 1fr); height: calc(100dvh - 65px); }
-  #review-panel { overflow-y: auto; padding: 14px; border-right: 1px solid #333; }
-  #browser-panel { min-width: 0; overflow: hidden; }
-  #persona { min-height: 105px; margin: 8px 0; }
-  .cron-row { display: grid; grid-template-columns: 110px 1fr; gap: 2px 8px; align-items: center; margin: 6px 0; }
-  .cron-row span { grid-column: 2; }
-  .cron { min-width: 0; background: #151515; color: #ddd; border: 1px solid #444; border-radius: 6px; padding: 6px 8px; font: 13px ui-monospace, monospace; }
-  #schedule-box { margin: 12px 0; } #schedule-box summary { cursor: pointer; }
-  code { background: #222; padding: 0 3px; border-radius: 3px; }
+  #bar { display: flex; gap: 10px; align-items: center; justify-content: space-between; min-width: 0; }
+  #info { color: var(--muted); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+  #info b { color: var(--text); font-weight: 600; }
+  #agent-controls { flex: none; }
+  #agent-controls button { padding: 4px 12px; }
+
+  /* layout */
+  #workspace { display: grid; grid-template-columns: minmax(340px, 440px) minmax(0, 1fr); height: calc(100dvh - 78px); }
+  #review-panel { display: flex; flex-direction: column; min-height: 0; border-right: 1px solid var(--line); }
+  #browser-panel { min-width: 0; overflow: hidden; display: flex; align-items: flex-start; justify-content: center; }
+  #screen { display: block; max-width: 100%; object-fit: fill; cursor: crosshair; outline: none; }
+  #empty { display: none; margin: auto; text-align: center; color: var(--muted); padding: 40px 16px; }
+  #empty p { margin: 0 0 12px; }
+
+  /* runs strip and panel tabs */
+  #actions { padding: 10px 12px; border-bottom: 1px solid var(--line); background: var(--panel); }
+  #actions .row button { padding: 5px 9px; font-size: 13px; }
+  #review-message { margin: 8px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; min-height: 1em; }
+  #panel-tabs { display: flex; border-bottom: 1px solid var(--line); padding: 0 6px; }
+  #panel-tabs button { border: 0; border-bottom: 2px solid transparent; border-radius: 0; background: none; padding: 9px 10px; color: var(--muted); }
+  #panel-tabs button[aria-selected=true] { color: var(--text); border-bottom-color: var(--accent); }
+  .count { display: inline-block; min-width: 18px; padding: 0 5px; border-radius: 9px; background: #2f2f2f; font-size: 11px; text-align: center; }
+  .count:empty { display: none; }
+  .panel { flex: 1; overflow-y: auto; padding: 10px 12px 24px; }
+  .panel-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px; }
+
+  /* cards */
+  .card { border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; margin: 10px 0; background: #141414; }
+  .card-head { display: flex; justify-content: space-between; gap: 8px; align-items: center; margin-bottom: 8px; }
+  .card-head b { font-size: 13px; }
+  .pill { font-size: 11px; padding: 1px 7px; border-radius: 9px; background: #2a2a2a; color: #bbb; white-space: nowrap; }
+  .pill.uncertain { background: #4a3510; color: #f6c26b; } .pill.publishing { background: #1d3550; color: #9bc3ff; } .pill.published { background: #1f3b29; color: #8fd4a2; }
+  .card textarea { margin: 8px 0 4px; }
+  .card .row { margin-top: 8px; }
+  .card > button { margin-bottom: 8px; font-size: 12px; padding: 3px 9px; }
+  .card details { margin-top: 8px; } .card summary { cursor: pointer; color: var(--muted); font-size: 12px; }
+  .media-list { display: flex; gap: 8px; overflow-x: auto; }
+  .media-item { flex: 0 0 160px; }
+  .media-item img, .media-item video { width: 160px; height: 180px; object-fit: contain; background: #080808; border-radius: 4px; display: block; }
+  .media-item button { width: 100%; margin-top: 4px; padding: 3px; font-size: 12px; }
   blockquote { margin: 6px 0; padding-left: 8px; border-left: 2px solid #555; color: #bbb; }
-  .toggle { margin-bottom: 8px; }
-  #queue h3, #suggestions h3 { margin: 18px 0 4px; }
-  .toolbar { display:flex; gap:8px; flex-wrap:wrap; margin: 10px 0; align-items:center; }
-  .muted { color:#999; font-size:12px; }
-  #review-message { white-space:pre-wrap; overflow-wrap:anywhere; }
-  .thread { border:1px solid #333; border-radius:8px; padding:12px; margin:14px 0; }
-  .thread h3 { margin:0 0 8px; font-size:14px; }
-  .media-list { display:flex; gap:8px; overflow-x:auto; margin-bottom:10px; }
-  .media-item { flex:0 0 180px; }
-  .media-item img, .media-item video { width:180px; height:200px; object-fit:contain; background:#080808; }
-  .media-item button { display:block; width:100%; margin-top:4px; }
-  .approve { background:#204a30; border-color:#437b53; }
-  .reject { color:#f3a8a8; }
-  .suggestion { padding:10px 0; border-bottom:1px solid #333; }
-  .suggestion p { margin:6px 0; }
-  #suggestions { margin-top:20px; }
-  @media(max-width:750px) { #workspace { display:flex; flex-direction:column; height:auto; } #review-panel { border-right:0; } #browser-panel { height:60vh; } }
-  #screen { display: block; max-width: 100%; object-fit: fill; margin: 0 auto; cursor: crosshair; outline: none; }
-  #empty { display: none; padding: 40px 16px; text-align: center; color: #888; }
+  .suggestion { padding: 10px 0; border-bottom: 1px solid var(--line); }
+  .suggestion p { margin: 6px 0; }
+  .empty-note { color: var(--muted); font-size: 13px; padding: 20px 4px; }
+
+  /* settings */
+  #panel-settings h3 { margin: 18px 0 4px; font-size: 14px; }
+  #persona { min-height: 120px; margin-top: 6px; }
+  #panel-settings > .row { margin-top: 8px; }
+  .cron-row { display: grid; grid-template-columns: 120px 1fr; gap: 2px 8px; align-items: center; margin: 8px 0; }
+  .cron-row span { grid-column: 2; }
+  .cron { font: 13px ui-monospace, monospace !important; padding: 6px 8px !important; }
+
+  @media (max-width: 750px) {
+    #workspace { display: flex; flex-direction: column; height: auto; }
+    #review-panel { border-right: 0; }
+    .panel { overflow: visible; }
+    #browser-panel { height: 60vh; border-top: 1px solid var(--line); }
+  }
 </style>
 </head>
 <body>
 <header>
-  <div id="tabs"></div>
-  <div id="info">loading…</div>
+  <div id="tabs" aria-label="Accounts"></div>
+  <div id="bar">
+    <div id="info">loading…</div>
+    <div id="agent-controls" class="row">
+      <label class="check" title="Run Chrome without a window; watch it here instead"><input type="checkbox" id="headless"> headless</label>
+      <button id="start" class="primary">Start</button>
+      <button id="stop">Stop</button>
+    </div>
+  </div>
 </header>
 <main id="workspace">
   <aside id="review-panel">
-    <label for="persona">Persona</label>
-    <textarea id="persona" maxlength="10000" aria-label="Persona"></textarea>
-    <button id="save-persona">Save persona</button> <span id="persona-status" class="muted" role="status"></span>
-    <details id="schedule-box"><summary>Schedule <span class="muted">cron, server time</span></summary>
-      <div class="cron-row"><label for="cron-content">Find posts</label><input id="cron-content" class="cron" placeholder="off" spellcheck="false"><span class="muted" data-next="content"></span></div>
-      <div class="cron-row"><label for="cron-comments">Draft comments</label><input id="cron-comments" class="cron" placeholder="off" spellcheck="false"><span class="muted" data-next="comments"></span></div>
-      <div class="cron-row"><label for="cron-follows">Find accounts</label><input id="cron-follows" class="cron" placeholder="off" spellcheck="false"><span class="muted" data-next="follows"></span></div>
-      <div class="cron-row"><label for="cron-likes">Like posts</label><input id="cron-likes" class="cron" placeholder="off" spellcheck="false"><span class="muted" data-next="likes"></span></div>
-      <p class="muted">minute hour day month weekday, e.g. <code>0 10,19 * * *</code> (10:00 and 19:00) or <code>30 21 * * 1-5</code> (weekdays 21:30). Empty is off.</p>
-      <div class="toolbar"><button id="save-schedule">Save schedule</button><span id="schedule-status" class="muted" role="status"></span></div>
-    </details>
-    <div class="toolbar" id="run-buttons"><button data-run="content">Find posts</button><button data-run="comments">Draft comments</button><button data-run="follows">Find accounts</button><button data-run="likes">Like posts</button></div>
-    <div class="toolbar"><button id="capture">Save visible media</button><button id="reload-review">Refresh</button><label for="queue-filter">Show</label><select id="queue-filter"><option value="pending">To review</option><option value="all">All</option></select></div>
-    <p id="review-message" class="muted" role="status"></p>
-    <div id="queue">
-      <section><h3>Posts</h3><div id="threads"></div></section>
-      <section><h3>Comments</h3><div id="comments"></div></section>
+    <div id="actions">
+      <div class="row" id="runs">
+        <button data-run="content">Find posts</button>
+        <button data-run="comments">Draft comments</button>
+        <button data-run="follows">Find accounts</button>
+        <button data-run="likes">Like posts</button>
+        <button id="capture" title="Save the post open in the live browser as a draft">Save open post</button>
+      </div>
+      <p id="review-message" class="muted" role="status"></p>
     </div>
-    <section id="suggestions"><h3>Accounts to follow</h3><div id="suggestion-list"></div></section>
+    <nav id="panel-tabs" role="tablist">
+      <button role="tab" data-panel="posts">Posts <span class="count" id="count-posts"></span></button>
+      <button role="tab" data-panel="comments">Comments <span class="count" id="count-comments"></span></button>
+      <button role="tab" data-panel="follows">Follow <span class="count" id="count-follows"></span></button>
+      <button role="tab" data-panel="settings">Settings</button>
+    </nav>
+    <section class="panel" id="panel-posts" role="tabpanel">
+      <div class="panel-head"><span class="muted">Approve publishes immediately.</span><label class="check"><input type="checkbox" class="show-done"> show done</label></div>
+      <div id="threads"></div>
+    </section>
+    <section class="panel" id="panel-comments" role="tabpanel" hidden>
+      <div class="panel-head"><span class="muted">Approve posts the comment immediately.</span><label class="check"><input type="checkbox" class="show-done"> show done</label></div>
+      <div id="comments"></div>
+    </section>
+    <section class="panel" id="panel-follows" role="tabpanel" hidden>
+      <p class="muted">Suggestions only — following stays manual.</p>
+      <div id="suggestion-list"></div>
+    </section>
+    <section class="panel" id="panel-settings" role="tabpanel" hidden>
+      <label for="persona"><b>Persona</b></label>
+      <textarea id="persona" maxlength="10000" aria-label="Persona"></textarea>
+      <div class="row"><button id="save-persona">Save persona</button><span id="persona-status" class="muted" role="status"></span></div>
+      <h3>Schedule</h3>
+      <p class="muted">Cron, server time: minute hour day month weekday. <code>0 10,19 * * *</code> is 10:00 and 19:00; <code>30 21 * * 1-5</code> is weekdays at 21:30. Empty is off.</p>
+      <div class="cron-row"><label for="cron-content">Find posts</label><input type="text" id="cron-content" class="cron" placeholder="off" spellcheck="false"><span class="muted" data-next="content"></span></div>
+      <div class="cron-row"><label for="cron-comments">Draft comments</label><input type="text" id="cron-comments" class="cron" placeholder="off" spellcheck="false"><span class="muted" data-next="comments"></span></div>
+      <div class="cron-row"><label for="cron-follows">Find accounts</label><input type="text" id="cron-follows" class="cron" placeholder="off" spellcheck="false"><span class="muted" data-next="follows"></span></div>
+      <div class="cron-row"><label for="cron-likes">Like posts</label><input type="text" id="cron-likes" class="cron" placeholder="off" spellcheck="false"><span class="muted" data-next="likes"></span></div>
+      <div class="row"><button id="save-schedule">Save schedule</button><span id="schedule-status" class="muted" role="status"></span></div>
+    </section>
   </aside>
-  <section id="browser-panel" aria-label="Live browser"><img id="screen" tabindex="0" alt="Live account browser"><div id="empty"></div></section>
+  <section id="browser-panel" aria-label="Live browser">
+    <img id="screen" tabindex="0" alt="Live account browser">
+    <div id="empty"><p id="empty-text"></p><button id="empty-start" class="primary">Start account</button></div>
+  </section>
 </main>
 <script>
-
-  const tabsEl = document.getElementById("tabs");
-  const info = document.getElementById("info");
-  const img = document.getElementById("screen");
-  const empty = document.getElementById("empty");
-  const header = document.querySelector("header");
-  const personaEl = document.getElementById("persona");
-  const messageEl = document.getElementById("review-message");
+  const $ = (id) => document.getElementById(id);
+  const img = $("screen"), info = $("info"), messageEl = $("review-message"), personaEl = $("persona");
   const TASKS = ["content", "comments", "follows", "likes"];
-  const cronEl = Object.fromEntries(TASKS.map((t) => [t, document.getElementById("cron-" + t)]));
+  const cronEl = Object.fromEntries(TASKS.map((t) => [t, $("cron-" + t)]));
   const ORIGIN = { similar: "similar account", feed: "home feed", reply: "reply on own post" };
-  let loadedAccount = null, reviewData = null, reviewRequest = 0, dirtyPersona = false, dirtySchedule = false;
+  const STATUS = { IDLE: "idle", NEEDS_HUMAN: "needs you: security check", STOPPED: "not running", STARTING: "starting…", BUSY: "working", ERROR: "error" };
+
+  // Which account: /monitor/<name>, or #<name>, or the first that needs you.
+  let current = decodeURIComponent(location.hash.slice(1)) || (location.pathname.split("/")[2] || "");
+  let accounts = [], agentMessage = "";
+  const starting = new Set();
+  let loadedAccount = null, reviewData = null, reviewRequest = 0, dirtyPersona = false, dirtySchedule = false, showDone = false;
   const drafts = new Map(), variantPref = new Map();
-  const text = (tag, value, cls) => { const el=document.createElement(tag); el.textContent=value; if(cls)el.className=cls; return el; };
-  const link = (label, href) => { const a=text("a",label); a.href=href; a.target="_blank"; a.rel="noopener noreferrer"; return a; };
-  const button = (label, fn, cls) => { const b=text("button",label,cls); b.onclick=fn; return b; };
-  const reviewBase = (name=current) => "/review/" + encodeURIComponent(name);
-  const waitingOnYou = (s) => ["pending","publishing","uncertain"].includes(s.status);
-  async function api(url, method="GET", body) {
-    const response=await fetch(url,{method,headers:{"Content-Type":"application/json"},body:body===undefined?undefined:JSON.stringify(body)});
-    let data; try { data=await response.json(); } catch { throw new Error("Review service unavailable. Reload after the server update."); }
-    if(!response.ok)throw new Error(data.message||"Request failed"); return data;
+
+  const text = (tag, value, cls) => { const el = document.createElement(tag); el.textContent = value; if (cls) el.className = cls; return el; };
+  const link = (label, href) => { const a = text("a", label); a.href = href; a.target = "_blank"; a.rel = "noopener noreferrer"; return a; };
+  const button = (label, fn, cls) => { const b = text("button", label, cls); b.onclick = fn; return b; };
+  const reviewBase = (name = current) => "/review/" + encodeURIComponent(name);
+  const open = (s) => ["pending", "publishing", "uncertain"].includes(s.status);
+  const agentOf = (name = current) => accounts.find((a) => a.username === name);
+  async function api(url, method = "GET", body) {
+    const response = await fetch(url, { method, headers: { "Content-Type": "application/json" }, body: body === undefined ? undefined : JSON.stringify(body) });
+    let data; try { data = await response.json(); } catch { throw new Error("igbot didn't answer. Is the server running?"); }
+    if (!response.ok) throw new Error(data.message || "Request failed"); return data;
   }
-  // Buttons that disable themselves during the request and refresh the queue after.
-  function actionBar(items) {
-    const bar=text("div","","toolbar"), all=(on)=>bar.querySelectorAll("button").forEach(b=>b.disabled=!on);
-    for(const [label,fn,cls] of items) bar.append(button(label,async()=>{const name=current;all(false);
-      try{await fn();if(current===name)await loadReview();}catch(e){if(name===current)messageEl.textContent=e.message;all(true);}},cls));
-    return bar;
+
+  // ---- panel tabs ----
+  let panel = localStorage.getItem("igbot-panel") || "posts";
+  function showPanel(name) {
+    panel = name; localStorage.setItem("igbot-panel", name);
+    document.querySelectorAll("#panel-tabs button").forEach((b) => b.setAttribute("aria-selected", String(b.dataset.panel === name)));
+    document.querySelectorAll(".panel").forEach((p) => { p.hidden = p.id !== "panel-" + name; });
   }
+  document.querySelectorAll("#panel-tabs button").forEach((b) => b.onclick = () => showPanel(b.dataset.panel));
+  showPanel(panel);
+
+  // ---- agent start / stop ----
+  async function startAgent() {
+    const name = current; if (!name || starting.has(name)) return;
+    starting.add(name); agentMessage = "Starting… logging in can take up to a minute."; renderTabs();
+    try { agentMessage = await api("/agents/start", "POST", { username: name, headless: $("headless").checked }); }
+    catch (e) { agentMessage = e.message; }
+    finally { starting.delete(name); await refresh(); }
+  }
+  async function stopAgent() {
+    const name = current, a = agentOf(name);
+    if (a?.status === "BUSY" && !confirm(`${name} is in the middle of something (a run or a publish). Stop anyway? A publish in progress would need checking on Instagram.`)) return;
+    try { agentMessage = await api("/agents/stop", "POST", { username: name }); } catch (e) { agentMessage = e.message; }
+    await refresh();
+  }
+  $("start").onclick = startAgent; $("empty-start").onclick = startAgent; $("stop").onclick = stopAgent;
+
+  // Buttons and messages that depend on the agent's state and the current run.
+  function updateControls() {
+    const a = agentOf(), isStarting = starting.has(current) || a?.status === "STARTING";
+    const running = !!a && a.status !== "STOPPED";
+    $("start").hidden = running && a.status !== "ERROR" && !isStarting;
+    $("start").disabled = !a || isStarting;
+    $("start").textContent = isStarting ? "Starting…" : a?.status === "ERROR" ? "Restart" : "Start";
+    $("stop").hidden = !running || isStarting;
+    $("headless").parentElement.hidden = running && !isStarting;
+    $("empty-start").disabled = !a || isStarting; $("empty-start").textContent = isStarting ? "Starting…" : "Start account";
+    const idle = a?.status === "IDLE", busyRun = !!reviewData?.run?.running;
+    const why = !running ? "Start the account first" : !idle ? `Account is ${STATUS[a.status] || a.status}` : busyRun ? "A run is in progress" : "";
+    document.querySelectorAll("#runs button").forEach((b) => { b.disabled = !!why; b.title = why || b.dataset.title || ""; });
+    if (reviewData) document.querySelector('[data-run="likes"]').textContent = `Like posts · ${reviewData.likesToday}/${reviewData.likesPerDay}`;
+    messageEl.textContent = agentMessage || reviewData?.run?.message || (running ? "" : "Start the account to run anything.");
+  }
+  document.querySelectorAll("#runs button").forEach((b) => { b.dataset.title = b.title; });
+
+  // ---- review data ----
   function threadDraft(t) {
-    const key=current+":"+t.id;
-    if(!drafts.has(key)||drafts.get(key).version!==t.version)
-      drafts.set(key,{version:t.version,caption:t.caption,ids:{original:t.media.map(m=>m.id),modified:(t.modified?.media||[]).map(m=>m.id)}});
-    const d=drafts.get(key); d.variant=t.modified&&variantPref.get(key)==="modified"?"modified":"original"; return d;
+    const key = current + ":" + t.id;
+    if (!drafts.has(key) || drafts.get(key).version !== t.version)
+      drafts.set(key, { version: t.version, caption: t.caption, ids: { original: t.media.map((m) => m.id), modified: (t.modified?.media || []).map((m) => m.id) } });
+    const d = drafts.get(key); d.variant = t.modified && variantPref.get(key) === "modified" ? "modified" : "original"; return d;
   }
   function commentDraft(c) {
-    const key=current+":c:"+c.id;
-    if(!drafts.has(key)||drafts.get(key).version!==c.version) drafts.set(key,{version:c.version,text:c.text});
+    const key = current + ":c:" + c.id;
+    if (!drafts.has(key) || drafts.get(key).version !== c.version) drafts.set(key, { version: c.version, text: c.text });
     return drafts.get(key);
   }
   function showNext(nextRuns) {
-    for(const t of TASKS) document.querySelector(`[data-next="${t}"]`).textContent=nextRuns[t]?"next "+new Date(nextRuns[t]).toLocaleString([],{weekday:"short",hour:"2-digit",minute:"2-digit"}):"";
+    for (const t of TASKS) document.querySelector(`[data-next="${t}"]`).textContent =
+      nextRuns[t] ? "next " + new Date(nextRuns[t]).toLocaleString([], { weekday: "short", hour: "2-digit", minute: "2-digit" }) : "";
   }
-  async function loadReview(reset=false) {
-    const name=current,request=++reviewRequest;
-    if(!name)return;
+  async function loadReview(reset = false) {
+    const name = current, request = ++reviewRequest;
+    if (!name) return;
     try {
-      const data=await api(reviewBase(name)); if(name!==current||request!==reviewRequest)return;
-      reviewData=data;
-      if(reset||!dirtyPersona)personaEl.value=data.persona;
-      if(reset||!dirtySchedule)for(const t of TASKS)cronEl[t].value=data.schedule[t];
+      const data = await api(reviewBase(name)); if (name !== current || request !== reviewRequest) return;
+      reviewData = data;
+      if (reset || !dirtyPersona) personaEl.value = data.persona;
+      if (reset || !dirtySchedule) for (const t of TASKS) cronEl[t].value = data.schedule[t];
       showNext(data.nextRuns);
-      document.querySelectorAll("[data-run]").forEach(b=>{b.disabled=!!data.run?.running;});
-      document.querySelector('[data-run="likes"]').textContent=`Like posts (${data.likesToday}/${data.likesPerDay} today)`;
-      messageEl.textContent=data.run?.message||"Drafts stay on this computer. Approving publishes immediately.";
-      const queue=document.getElementById("queue");
-      if(!["TEXTAREA","INPUT"].includes(document.activeElement?.tagName)||!queue.contains(document.activeElement))renderReview();
-    }catch(e){if(name===current)messageEl.textContent=e.message;}
+      $("count-posts").textContent = data.threads.filter(open).length || "";
+      $("count-comments").textContent = data.comments.filter(open).length || "";
+      $("count-follows").textContent = data.suggestions.length || "";
+      updateControls();
+      // Don't redraw under someone typing in a card.
+      const typing = ["TEXTAREA", "INPUT"].includes(document.activeElement?.tagName) && document.activeElement.closest(".card");
+      if (!typing) renderReview();
+    } catch (e) { if (name === current) messageEl.textContent = e.message; }
   }
   function showAccount() {
-    if(loadedAccount===current)return;
-    loadedAccount=current; dirtyPersona=false; dirtySchedule=false; reviewData=null; personaEl.value="";
-    for(const t of TASKS)cronEl[t].value="";
-    document.getElementById("persona-status").textContent=""; document.getElementById("schedule-status").textContent="";
-    for(const id of ["threads","comments","suggestion-list"])document.getElementById(id).replaceChildren();
+    if (loadedAccount === current) return;
+    loadedAccount = current; dirtyPersona = false; dirtySchedule = false; reviewData = null; agentMessage = ""; personaEl.value = "";
+    for (const t of TASKS) cronEl[t].value = "";
+    $("persona-status").textContent = ""; $("schedule-status").textContent = "";
+    for (const id of ["threads", "comments", "suggestion-list", "count-posts", "count-comments", "count-follows"]) $(id).replaceChildren();
     loadReview(true);
   }
-  const resolveBar = (kind, x) => [
-    text("p","Check Instagram before doing anything else. This won't retry by itself.","muted"),
-    actionBar([["It posted",()=>api(`${reviewBase()}/${kind}/${x.id}/resolve`,"POST",{version:x.version,posted:true})],
-               ["Not posted — back to queue",()=>api(`${reviewBase()}/${kind}/${x.id}/resolve`,"POST",{version:x.version,posted:false})]]),
+
+  // ---- cards ----
+  function actionRow(items) {
+    const row = text("div", "", "row"), all = (on) => row.querySelectorAll("button").forEach((b) => b.disabled = !on);
+    for (const [label, fn, cls] of items) row.append(button(label, async () => {
+      const name = current; all(false);
+      try { await fn(); if (current === name) await loadReview(); } catch (e) { if (name === current) messageEl.textContent = e.message; all(true); }
+    }, cls));
+    return row;
+  }
+  const head = (title, status) => { const h = text("div", "", "card-head"); h.append(text("b", title), text("span", status, "pill " + status.split(" ")[0])); return h; };
+  const resolveRow = (kind, x) => [
+    text("p", "Instagram didn't clearly confirm this. Check the account, then say what happened.", "muted"),
+    actionRow([["It posted", () => api(`${reviewBase()}/${kind}/${x.id}/resolve`, "POST", { version: x.version, posted: true })],
+               ["Not posted — back to queue", () => api(`${reviewBase()}/${kind}/${x.id}/resolve`, "POST", { version: x.version, posted: false })]]),
   ];
   function threadCard(t) {
-    const key=current+":"+t.id, d=threadDraft(t), editable=t.status==="pending", pool=d.variant==="modified"?t.modified.media:t.media;
-    const card=text("article","","thread");
-    card.append(text("h3","Found post · "+t.status+(t.published&&t.status==="published"?` · ${t.published} version`:"")));
-    if(t.modified){
-      card.append(button(d.variant==="modified"?"Show original":"Show modified version",()=>{variantPref.set(key,d.variant==="modified"?"original":"modified");renderReview();},"toggle"));
-      if(d.variant==="modified")card.append(text("p",t.modified.note,"muted"));
-    }
-    const gallery=text("div","","media-list");
-    for(const id of d.ids[d.variant]){const m=pool.find(x=>x.id===id);if(!m)continue;
-      const item=text("div","","media-item"),media=document.createElement(m.kind==="video"?"video":"img");
-      media.src=reviewBase()+"/threads/"+t.id+"/media/"+m.id;
-      if(m.kind==="video"){media.controls=true;media.preload="metadata";}else{media.alt="Post image — click for full size";media.style.cursor="zoom-in";media.onclick=()=>window.open(media.src,"_blank","noopener");}
+    const key = current + ":" + t.id, d = threadDraft(t), editable = t.status === "pending";
+    const pool = d.variant === "modified" ? t.modified.media : t.media, card = text("article", "", "card");
+    card.append(head(t.modified ? (d.variant === "modified" ? "Modified version" : "Original") : "Found post", t.status + (t.status === "published" && t.published ? ` (${t.published})` : "")));
+    if (t.modified) card.append(button(d.variant === "modified" ? "Show original" : "Show modified version",
+      () => { variantPref.set(key, d.variant === "modified" ? "original" : "modified"); renderReview(); }));
+    if (t.modified && d.variant === "modified") card.append(text("p", t.modified.note, "muted"));
+    const gallery = text("div", "", "media-list");
+    for (const id of d.ids[d.variant]) {
+      const m = pool.find((x) => x.id === id); if (!m) continue;
+      const item = text("div", "", "media-item"), media = document.createElement(m.kind === "video" ? "video" : "img");
+      media.src = reviewBase() + "/threads/" + t.id + "/media/" + m.id;
+      if (m.kind === "video") { media.controls = true; media.preload = "metadata"; }
+      else { media.alt = "Post image — click for full size"; media.style.cursor = "zoom-in"; media.onclick = () => window.open(media.src, "_blank", "noopener"); }
       item.append(media);
-      if(editable)item.append(button("Remove",()=>{d.ids[d.variant]=d.ids[d.variant].filter(x=>x!==id);renderReview();}));
+      if (editable && d.ids[d.variant].length > 1) item.append(button("Remove", () => { d.ids[d.variant] = d.ids[d.variant].filter((x) => x !== id); renderReview(); }));
       gallery.append(item);
     }
-    const caption=document.createElement("textarea");caption.value=d.caption;caption.maxLength=2200;caption.rows=3;caption.setAttribute("aria-label","Caption");caption.disabled=!editable;
-    caption.oninput=()=>{d.caption=caption.value;};
-    card.append(gallery,caption,link("Source ↗",t.source));
-    if(t.note)card.append(text("p",t.note,"muted"));
-    if(t.result)card.append(text("p",t.result,"muted"));
-    if(t.status==="uncertain")card.append(...resolveBar("threads",t));
-    if(editable){
-      const body=()=>({version:d.version,caption:d.caption,mediaIds:d.ids[d.variant],variant:d.variant});
-      const url=reviewBase()+"/threads/"+t.id;
-      card.append(actionBar([["Save edits",()=>api(url,"PATCH",body())],
-        [t.modified?`Approve & publish ${d.variant}`:"Approve & publish",()=>api(url+"/approve","POST",body()),"approve"],
-        ["Reject",()=>api(url+"/reject","POST",{version:d.version}),"reject"]]));
-      const firstImage=t.media.find(m=>m.kind==="image");
-      if(firstImage){
-        const box=document.createElement("details");box.append(text("summary",t.modified?"Replace modified version":"Make a modified version"));
-        const input=document.createElement("textarea");input.placeholder="New text for the image (different punchline)";input.maxLength=240;input.setAttribute("aria-label","Modified version text");
-        box.append(input,actionBar([["Create modified version",async()=>{await api(url+"/remix","POST",{mediaId:firstImage.id,text:input.value});variantPref.set(key,"modified");}]]));
+    const caption = document.createElement("textarea"); caption.value = d.caption; caption.maxLength = 2200; caption.rows = 2;
+    caption.placeholder = "Caption (empty is fine)"; caption.setAttribute("aria-label", "Caption"); caption.disabled = !editable;
+    caption.oninput = () => { d.caption = caption.value; };
+    const meta = text("div", "", "muted"); meta.append(link("Source ↗", t.source)); if (t.note) meta.append(" · " + t.note);
+    card.append(gallery, caption, meta);
+    if (t.result) card.append(text("p", t.result, "muted"));
+    if (t.status === "uncertain") card.append(...resolveRow("threads", t));
+    if (editable) {
+      const url = reviewBase() + "/threads/" + t.id, body = () => ({ version: d.version, caption: d.caption, mediaIds: d.ids[d.variant], variant: d.variant });
+      card.append(actionRow([
+        [t.modified ? `Approve & publish ${d.variant}` : "Approve & publish", () => api(url + "/approve", "POST", body()), "approve"],
+        ["Save edits", () => api(url, "PATCH", body())],
+        ["Reject", () => api(url + "/reject", "POST", { version: d.version }), "reject"]]));
+      const firstImage = t.media.find((m) => m.kind === "image");
+      if (firstImage) {
+        const box = document.createElement("details"); box.append(text("summary", t.modified ? "Replace modified version" : "Make a modified version"));
+        const input = document.createElement("textarea"); input.rows = 2; input.placeholder = "New text for the image (a different punchline)"; input.maxLength = 240; input.setAttribute("aria-label", "Modified version text");
+        box.append(input, actionRow([["Create modified version", async () => { await api(url + "/remix", "POST", { mediaId: firstImage.id, text: input.value }); variantPref.set(key, "modified"); }]]));
         card.append(box);
       }
     }
     return card;
   }
   function commentCard(c) {
-    const d=commentDraft(c), editable=c.status==="pending", card=text("article","","thread");
-    card.append(text("h3",`Comment · ${ORIGIN[c.origin]||c.origin} · ${c.status}`),link("Post ↗",c.target));
-    card.append(text("p",c.context,"muted"));
-    if(c.replyTo)card.append(text("blockquote","@"+c.replyTo.author+": "+c.replyTo.text));
-    const box=document.createElement("textarea");box.value=d.text;box.maxLength=2200;box.rows=2;box.setAttribute("aria-label","Comment");box.disabled=!editable;
-    box.oninput=()=>{d.text=box.value;};card.append(box);
-    if(c.result)card.append(text("p",c.result,"muted"));
-    if(c.status==="uncertain")card.append(...resolveBar("comments",c));
-    if(editable){
-      const url=reviewBase()+"/comments/"+c.id;
-      card.append(actionBar([["Save edits",()=>api(url,"PATCH",{version:d.version,text:d.text})],
-        ["Approve & post",()=>api(url+"/approve","POST",{version:d.version,text:d.text}),"approve"],
-        ["Reject",()=>api(url+"/reject","POST",{version:d.version}),"reject"]]));
+    const d = commentDraft(c), editable = c.status === "pending", card = text("article", "", "card");
+    card.append(head(ORIGIN[c.origin] || c.origin, c.status));
+    const about = text("div", "", "muted"); about.append(link("Post ↗", c.target), " · " + c.context); card.append(about);
+    if (c.replyTo) card.append(text("blockquote", "@" + c.replyTo.author + ": " + c.replyTo.text));
+    const box = document.createElement("textarea"); box.value = d.text; box.maxLength = 2200; box.rows = 2;
+    box.setAttribute("aria-label", "Comment"); box.disabled = !editable; box.oninput = () => { d.text = box.value; };
+    card.append(box);
+    if (c.result) card.append(text("p", c.result, "muted"));
+    if (c.status === "uncertain") card.append(...resolveRow("comments", c));
+    if (editable) {
+      const url = reviewBase() + "/comments/" + c.id;
+      card.append(actionRow([
+        ["Approve & post", () => api(url + "/approve", "POST", { version: d.version, text: d.text }), "approve"],
+        ["Save edits", () => api(url, "PATCH", { version: d.version, text: d.text })],
+        ["Reject", () => api(url + "/reject", "POST", { version: d.version }), "reject"]]));
     }
     return card;
   }
   function renderReview() {
-    if(!reviewData)return;
-    const all=document.getElementById("queue-filter").value==="all";
-    const fill=(id,items,make,emptyText)=>{const el=document.getElementById(id);el.replaceChildren(...items.map(make));if(!items.length)el.append(text("p",emptyText,"muted"));};
-    fill("threads",reviewData.threads.filter(t=>all||waitingOnYou(t)),threadCard,"No posts to review. Use Find posts, or open a post and Save visible media.");
-    fill("comments",reviewData.comments.filter(c=>all||waitingOnYou(c)),commentCard,"No comment drafts. Use Draft comments.");
-    fill("suggestion-list",reviewData.suggestions,(s)=>{const box=text("div","","suggestion");
-      box.append(link("@"+s.username,"https://www.instagram.com/"+encodeURIComponent(s.username)+"/"));
-      if(s.via)box.append(text("span"," · "+s.via,"muted"));
-      box.append(text("p",s.reason));s.evidence.forEach((url,i)=>box.append(link("Post "+(i+1)+" ↗ ",url)));return box;},
-      "Use Find accounts to get suggestions. Following stays manual.");
+    if (!reviewData) return;
+    const fill = (id, items, make, emptyText) => { const el = $(id); el.replaceChildren(...items.map(make)); if (!items.length) el.append(text("p", emptyText, "empty-note")); };
+    fill("threads", reviewData.threads.filter((t) => showDone || open(t)), threadCard, "Nothing to review. Find posts, or open a post in the browser and Save open post.");
+    fill("comments", reviewData.comments.filter((c) => showDone || open(c)), commentCard, "No comment drafts. Draft comments writes some for you to approve.");
+    fill("suggestion-list", reviewData.suggestions, (s) => {
+      const box = text("div", "", "suggestion"), top = text("div", "");
+      top.append(link("@" + s.username, "https://www.instagram.com/" + encodeURIComponent(s.username) + "/"));
+      if (s.via) top.append(text("span", " · " + s.via, "muted"));
+      box.append(top, text("p", s.reason));
+      s.evidence.forEach((url, i) => box.append(link("Post " + (i + 1) + " ↗", url), " "));
+      return box;
+    }, "No suggestions yet. Find accounts looks for similar ones.");
   }
-  personaEl.oninput=()=>{dirtyPersona=true;document.getElementById("persona-status").textContent="Unsaved";};
-  document.getElementById("save-persona").onclick=async()=>{const name=current,value=personaEl.value;try{await api(reviewBase(name)+"/persona","PUT",{text:value});if(name===current&&personaEl.value===value){dirtyPersona=false;document.getElementById("persona-status").textContent="Saved";}}catch(e){messageEl.textContent=e.message;}};
-  for(const t of TASKS)cronEl[t].oninput=()=>{dirtySchedule=true;document.getElementById("schedule-status").textContent="Unsaved";};
-  document.getElementById("save-schedule").onclick=async()=>{const name=current;try{
-    const schedule=Object.fromEntries(TASKS.map(t=>[t,cronEl[t].value]));
-    const saved=await api(reviewBase(name)+"/schedule","PUT",{schedule});
-    if(name===current){dirtySchedule=false;for(const t of TASKS)cronEl[t].value=saved.schedule[t];showNext(saved.nextRuns);document.getElementById("schedule-status").textContent="Saved";}
-  }catch(e){document.getElementById("schedule-status").textContent=e.message;}};
-  document.querySelectorAll("[data-run]").forEach(b=>b.onclick=async()=>{try{if(dirtyPersona)throw new Error("Save your persona first.");await api(reviewBase()+"/run/"+b.dataset.run,"POST",{});await loadReview();}catch(e){messageEl.textContent=e.message;}});
-  document.getElementById("capture").onclick=async()=>{try{await api(reviewBase()+"/capture","POST",{caption:""});await loadReview();}catch(e){messageEl.textContent=e.message;}};
-  document.getElementById("reload-review").onclick=()=>loadReview();
-  document.getElementById("queue-filter").onchange=renderReview;
-  setInterval(()=>{if(reviewData&&(reviewData.run?.running||[...reviewData.threads,...reviewData.comments].some(x=>x.status==="publishing")))loadReview();},5000);
+  document.querySelectorAll(".show-done").forEach((box) => box.onchange = () => {
+    showDone = box.checked; document.querySelectorAll(".show-done").forEach((b) => { b.checked = showDone; }); renderReview();
+  });
+
+  // ---- runs and settings ----
+  document.querySelectorAll("[data-run]").forEach((b) => b.onclick = async () => {
+    try {
+      if (dirtyPersona) throw new Error("Save your persona first (Settings).");
+      agentMessage = ""; await api(reviewBase() + "/run/" + b.dataset.run, "POST", {}); await loadReview();
+    } catch (e) { messageEl.textContent = e.message; }
+  });
+  $("capture").onclick = async () => {
+    try { await api(reviewBase() + "/capture", "POST", { caption: "" }); showPanel("posts"); await loadReview(); } catch (e) { messageEl.textContent = e.message; }
+  };
+  personaEl.oninput = () => { dirtyPersona = true; $("persona-status").textContent = "Unsaved"; };
+  $("save-persona").onclick = async () => {
+    const name = current, value = personaEl.value;
+    try { await api(reviewBase(name) + "/persona", "PUT", { text: value }); if (name === current && personaEl.value === value) { dirtyPersona = false; $("persona-status").textContent = "Saved"; } }
+    catch (e) { $("persona-status").textContent = e.message; }
+  };
+  for (const t of TASKS) cronEl[t].oninput = () => { dirtySchedule = true; $("schedule-status").textContent = "Unsaved"; };
+  $("save-schedule").onclick = async () => {
+    const name = current;
+    try {
+      const saved = await api(reviewBase(name) + "/schedule", "PUT", { schedule: Object.fromEntries(TASKS.map((t) => [t, cronEl[t].value])) });
+      if (name === current) { dirtySchedule = false; for (const t of TASKS) cronEl[t].value = saved.schedule[t]; showNext(saved.nextRuns); $("schedule-status").textContent = "Saved"; }
+    } catch (e) { $("schedule-status").textContent = e.message; }
+  };
+
+  // ---- live browser ----
   const proto = location.protocol === "https:" ? "wss" : "ws";
-  const label = { IDLE: "idle", NEEDS_HUMAN: "needs you: security check", STOPPED: "not running", STARTING: "starting", BUSY: "working", ERROR: "error" };
-
-  // Which account: /monitor/<name>, or #<name>, or the first that needs you.
-  let current = location.hash.slice(1) || (location.pathname.split("/")[2] || "");
-  let accounts = [];
   let ws = null, pageW = 0, pageH = 0, live = false;
-
   const send = (m) => ws && ws.readyState === 1 && ws.send(JSON.stringify(m));
-  const space = () => ({ width: document.getElementById("browser-panel").clientWidth, height: Math.max(120, document.getElementById("browser-panel").clientHeight) });
+  const space = () => ({ width: $("browser-panel").clientWidth, height: Math.max(120, $("browser-panel").clientHeight) });
   const fit = () => send({ type: "resize", ...space() });
   const layout = () => { img.style.maxHeight = space().height + "px"; };
 
   function showInfo() {
-    const a = accounts.find((x) => x.username === current);
+    const a = agentOf();
     if (!a) { info.textContent = current ? `${current}: unknown account` : "no accounts"; return; }
-    const where = a.url ? " · " + a.url.split("?")[0] : "";
+    const where = a.url ? " · " + a.url.split("?")[0].replace(/^https:\/\/(www\.)?/, "") : "";
     const name = document.createElement("b"); name.textContent = a.username;
-    info.replaceChildren(name, ` ${label[a.status] || a.status}${live ? " · live" : ""}${where}`);
+    info.replaceChildren(name, ` · ${starting.has(a.username) ? STATUS.STARTING : STATUS[a.status] || a.status}${live ? " · live" : ""}${where}`);
   }
-
   function connect() {
     if (ws) { ws.onclose = null; ws.close(); ws = null; }
-    live = false; pageW = pageH = 0;
-    img.removeAttribute("src");
-    const a = accounts.find((x) => x.username === current);
+    live = false; pageW = pageH = 0; img.removeAttribute("src");
+    const a = agentOf();
     if (!a || a.status === "STOPPED") {
-      img.style.display = "none"; empty.style.display = "block";
-      empty.textContent = a ? `${a.username} isn't running.` : "Pick an account.";
+      img.style.display = "none"; $("empty").style.display = "block";
+      $("empty-text").textContent = a ? `${a.username} isn't running.` : "Pick an account.";
+      $("empty-start").hidden = !a;
       showInfo(); return;
     }
-    img.style.display = "block"; empty.style.display = "none";
+    img.style.display = "block"; $("empty").style.display = "none";
     let fitted = false;
     const sock = new WebSocket(`${proto}://${location.host}/monitor/${encodeURIComponent(current)}`);
     ws = sock;
@@ -282,64 +426,55 @@
     };
     sock.onclose = () => { if (ws === sock) { live = false; showInfo(); setTimeout(() => ws === sock && connect(), 3000); } };
   }
-
   function select(name) {
     if (name === current && ws) return;
     current = name;
     history.replaceState(null, "", `/monitor#${encodeURIComponent(name)}`);
     renderTabs(); connect();
   }
-
   function renderTabs() {
-    tabsEl.replaceChildren(...accounts.map((a) => {
+    $("tabs").replaceChildren(...accounts.map((a) => {
+      const status = starting.has(a.username) ? "STARTING" : a.status;
       const b = document.createElement("button");
-      b.className = `tab ${a.status}${a.username === current ? " on" : ""}`;
-      b.title = label[a.status] || a.status;
+      b.className = `tab ${status}${a.username === current ? " on" : ""}`; b.title = STATUS[status] || status;
       const dot = document.createElement("span"); dot.className = "dot";
-      b.append(dot, a.username);
-      b.onclick = () => select(a.username);
+      b.append(dot, a.username); b.onclick = () => select(a.username);
       return b;
     }));
-    showAccount(); showInfo(); layout();
+    showAccount(); showInfo(); updateControls(); layout();
   }
-
   async function refresh() {
     try {
-      const previousName = current;
-      const prev = accounts.find((x) => x.username === current);
-      const response = await fetch("/agents");
-      if (!response.ok) throw new Error("Account list unavailable");
-      const nextAccounts = await response.json();
+      const previousName = current, prev = agentOf();
+      const nextAccounts = await api("/agents");
       if (!Array.isArray(nextAccounts)) throw new Error("Invalid account list");
       accounts = nextAccounts;
-      if (!accounts.some((a) => a.username === current)) {
+      if (!agentOf()) {
         const pick = accounts.find((a) => a.status === "NEEDS_HUMAN") || accounts.find((a) => a.status !== "STOPPED") || accounts[0];
         current = pick ? pick.username : "";
       }
-      const now = accounts.find((x) => x.username === current);
+      const now = agentOf();
       renderTabs();
-      // Connect when the chosen agent starts or stops.
+      // Reconnect when the chosen agent starts or stops.
       if (!ws || previousName !== current || (prev && now && (prev.status === "STOPPED") !== (now.status === "STOPPED"))) connect();
     } catch (e) { info.textContent = "can't reach igbot"; }
   }
 
   let resizeTimer;
-  new ResizeObserver(() => { layout(); clearTimeout(resizeTimer); resizeTimer = setTimeout(fit, 300); }).observe(document.getElementById("browser-panel"));
-  window.addEventListener("resize", () => { layout(); clearTimeout(resizeTimer); resizeTimer = setTimeout(fit, 300); });
-
+  const onResize = () => { layout(); clearTimeout(resizeTimer); resizeTimer = setTimeout(fit, 300); };
+  new ResizeObserver(onResize).observe($("browser-panel"));
+  window.addEventListener("resize", onResize);
   // Map a point on the shown image to the page's own coordinates.
   const at = (e) => {
     const r = img.getBoundingClientRect();
-    return { x: (e.clientX - r.left) * ((pageW || img.naturalWidth) / r.width),
-             y: (e.clientY - r.top) * ((pageH || img.naturalHeight) / r.height) };
+    return { x: (e.clientX - r.left) * ((pageW || img.naturalWidth) / r.width), y: (e.clientY - r.top) * ((pageH || img.naturalHeight) / r.height) };
   };
   img.addEventListener("click", (e) => { img.focus(); send({ type: "click", ...at(e) }); });
   // Send the latest position once per display frame, not every raw event.
-  let pending = null;
+  let pendingMove = null;
   img.addEventListener("mousemove", (e) => {
-    const first = pending === null;
-    pending = at(e);
-    if (first) requestAnimationFrame(() => { send({ type: "move", ...pending }); pending = null; });
+    const first = pendingMove === null; pendingMove = at(e);
+    if (first) requestAnimationFrame(() => { send({ type: "move", ...pendingMove }); pendingMove = null; });
   });
   img.addEventListener("wheel", (e) => { e.preventDefault(); send({ type: "scroll", x: e.deltaX, y: e.deltaY }); }, { passive: false });
   img.addEventListener("keydown", (e) => {
@@ -350,6 +485,7 @@
 
   refresh();
   setInterval(refresh, 3000);
+  setInterval(() => loadReview(), 5000);
 </script>
 </body>
 </html>
