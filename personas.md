@@ -21,7 +21,7 @@ Created 18 December 2026 from live profile reviews: profile photo, bio, the firs
 
 **Selection rule:** Choose memes where the supposed cool protagonist becomes the joke. Avoid earnest superiority, gender hostility, or generic motivational advice.
 
-**Caption direction:** Look at the actual post before writing. A caption can be a reaction, a specific aside, an emoji or nothing. Do not summarize the meme, explain the account’s personality, or manufacture a clever line for every post. Avoid repeated two-part contrasts, therapy vocabulary and forced slang. These are not reusable caption templates.
+**Caption direction:** Nonchalant, like the observed “LOL”. The image is dramatic; the caption is flat. A one-word reaction, an emoji that doesn't match the scene, a few words about something mundane and unrelated, or nothing. Never narrate the film reference or play the sigma character in text.
 
 Source sample: https://www.instagram.com/p/C6gQVKoSGVl/ (May 3, 2024).
 
@@ -44,7 +44,7 @@ Source sample: https://www.instagram.com/p/C6gQVKoSGVl/ (May 3, 2024).
 
 **Selection rule:** Prioritize jokes with a desi conversational or cultural hook. Keep the target on the situation or narrator; avoid turning innuendo into targeted humiliation.
 
-**Caption direction:** Look at the actual post before writing. A caption can be a reaction, a specific aside, an emoji or nothing. Do not summarize the meme, explain the account’s personality, or manufacture a clever line for every post. Avoid repeated two-part contrasts, therapy vocabulary and forced slang. These are not reusable caption templates.
+**Caption direction:** Nonchalant, like the observed “Meme dump”. Offhand English or Hinglish, whichever comes naturally, often about something else entirely. An emoji pulling against the words works. No “bhai 😂😂” hype, no explaining the desi reference.
 
 Source sample: https://www.instagram.com/p/C2UnWfMvFiF/ (January 20, 2024).
 
@@ -56,7 +56,7 @@ Source sample: https://www.instagram.com/p/C2UnWfMvFiF/ (January 20, 2024).
 
 **Audience promise:** A small, shareable mood lift that says “this is us.”
 
-**Caption evidence:** The sampled caption is emoji only. React to the particular cat or clip; no need to roleplay a cat.
+**Caption evidence:** The sampled caption is emoji only; no need to roleplay a cat.
 
 **Content pillars:** Cats as human moods; shy flirting and friendship; food and naps; harmless tiny tantrums; affectionate reaction images.
 
@@ -67,7 +67,7 @@ Source sample: https://www.instagram.com/p/C2UnWfMvFiF/ (January 20, 2024).
 
 **Selection rule:** A cat must be central, and the result should feel playful or affectionate. Skip distressing animal footage and unrelated general memes.
 
-**Caption direction:** Look at the actual post before writing. A caption can be a reaction, a specific aside, an emoji or nothing. Do not summarize the meme, explain the account’s personality, or manufacture a clever line for every post. Avoid repeated two-part contrasts, therapy vocabulary and forced slang. These are not reusable caption templates.
+**Caption direction:** Nonchalant, like the observed “🤓🤓”. Emoji-only that doesn't quite fit the cat's mood, a few unrelated words, or nothing. Don't narrate what the cat is doing or speak as the cat.
 
 Source sample: https://www.instagram.com/p/DF2sEjbJTan/ (February 9, 2025).
 
@@ -90,22 +90,27 @@ Source sample: https://www.instagram.com/p/DF2sEjbJTan/ (February 9, 2025).
 
 **Selection rule:** Keep the dark humor focused on relatable feelings and mundane problems. Do not turn the handle into literal self-harm imagery, encouragement, or romanticization. A sad joke should leave room for connection.
 
-**Caption direction:** Look at the actual post before writing. A caption can be a reaction, a specific aside, an emoji or nothing. Do not summarize the meme, explain the account’s personality, or manufacture a clever line for every post. Avoid repeated two-part contrasts, therapy vocabulary and forced slang. These are not reusable caption templates.
+**Caption direction:** Nonchalant and tired, like the observed “i am done w captions”. Lowercase, a few words that drift away from the post, an emoji at odds with the text, or nothing. Never a polished confession or a line that spells out the sad joke.
 
 Source sample: https://www.instagram.com/p/C2UklaByps-/ (January 20, 2024).
 
-## Originality requirements
+## Caption style (all accounts)
 
-Historical captions above are evidence of tone, not suggestions to reuse.
+The meme is the joke. The caption looks like the page posted without thinking about it: it never explains, summarizes, sets up or tries to top the meme. Captions that read as an AI explaining the joke, or as someone trying hard to be funny, are the failure to avoid.
 
-- Write from a specific detail in the actual image, clip or carousel. If the same caption fits several unrelated posts, rewrite it or leave the caption empty.
-- Add a reaction or angle that the on-image text does not already supply. Do not just paraphrase the meme.
-- Do not reuse historical captions, copy another creator’s caption, or recycle a caption across these accounts.
-- Before publishing, compare the draft with the account’s recent captions and captions queued for the other accounts. Check repeated jokes and sentence patterns as well as exact wording. If that history is unavailable, do not claim the draft has been checked.
-- Keep each account’s cultural context and subject matter distinct without forcing catchphrases, slang, or a character performance.
-- A short caption still needs a reason to belong to that post. Random wording and forced cleverness do not make it original.
+Pick one move per post, and vary them:
 
-These are editorial requirements. Automated duplicate checking is not implemented, and originality across all of Instagram cannot be guaranteed.
+- No caption.
+- An emoji or two that is off from the post's mood.
+- A few words about something unrelated: food, weather, an errand, a passing thought.
+- Words saying one thing, with an emoji saying something else.
+- A flat one-word reaction.
+
+Lowercase, usually under 6 words. No punchlines, wordplay, questions to the audience, “POV”/“me when”/“tag someone”, hashtags or slang performance. If a draft sounds clever, cut it down or leave it empty.
+
+Historical captions above show the register; do not reuse them. Do not copy another creator's caption or repeat a caption that is already in the queue or on another account. Automated duplicate checking is not implemented.
+
+The same rules are in the run prompts (`CAPTIONS` in `src/services/review/tasks.ts`) and in each account's stored persona. Comments follow the same nonchalant moves (`COMMENTS`), minus the empty option.
 
 ## Keeping the accounts distinct
 
@@ -116,4 +121,4 @@ These are editorial requirements. Automated duplicate checking is not implemente
 | sillycattosassemble | Cats acting out exaggerated human moods | “This is us” affection and silliness |
 | hugmewitharopearoundmyneck | A private feeling becomes a precise joke | “Why is this exactly me?” recognition |
 
-Some existing memes and hashtag blocks overlap. These personas propose clearer editorial separation. Audience fit is a creative hypothesis; the review did not establish what drives engagement. Persona descriptions are editorial hypotheses, not instructions to act out a character in every caption. Generated caption examples and suggested bios were removed after feedback that they sounded artificial. No Instagram bios or runtime posting behavior were changed.
+Some existing memes and hashtag blocks overlap. These personas propose clearer editorial separation. Audience fit is a creative hypothesis; the review did not establish what drives engagement. Persona descriptions are editorial hypotheses, not instructions to act out a character in every caption. Generated caption examples and suggested bios were removed after feedback that they sounded artificial. On 19 December 2026 the caption direction was changed to nonchalant, often unrelated captions after feedback that drafts read as AI joke explainers or tried too hard. No Instagram bios were changed.

@@ -241,7 +241,7 @@ How to work:
 4. Watermark: if the original has a creator's watermark or handle (e.g. "@somepage", a page name or logo text in a corner or along an edge), replace it with our handle, given in the prompt: erase it, then draw our handle in the same spot at the same size, colour and opacity look. If there is no watermark, don't add one.
 5. view again and fix leftovers: smudges, ghost letters, misaligned or wrongly sized text. undo or reset if a step made it worse.
 6. When it looks clean and the joke lands, call save with the new text as the note (mention a replaced watermark). If the image can't be edited cleanly, call give_up with the reason.
-The joke: casual and specific, in the page's voice, not cringe, never explaining itself. Keep text short like real memes.`;
+The joke: deadpan and specific, in the page's voice, never explaining itself or trying hard. No wordplay for its own sake, no setup-punchline spelled out. Keep text short like real memes.`;
 
 async function runWithClaude(session: EditSession, ctx: EditContext): Promise<EditResult> {
     const { query, tool, createSdkMcpServer } = await importEsm('@anthropic-ai/claude-agent-sdk');
