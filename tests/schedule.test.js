@@ -1,0 +1,51 @@
+// Scheduler: cron matching per task, skip rules, and waiting for a busy account.
+const assert = require('node:assert/strict');
+const fs = require('node:fs'), os = require('node:os'), path = require('node:path');
+process.env.REVIEW_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'igbot-schedule-'));
+const { tick, LIMITS, WAIT_MS } = require('../dist/services/schedule');
+const { isDue } = require('../dist/services/accountSettings');
+const store = require('../dist/services/review/store');
+const tasks = require('../dist/services/review/tasks');
+
+(async () => {
+  // Cron matching (2026-01-03 is a Saturday, 2026-01-05 a Monday).
+  assert(isDue('15 10,19 * * *', new Date(2026, 0, 1, 10, 15, 40)));
+  assert(!isDue('15 10,19 * * *', new Date(2026, 0, 1, 10, 16)));
+  assert(!isDue('0 9 * * 1-5', new Date(2026, 0, 3, 9, 0)) && isDue('0 9 * * 1-5', new Date(2026, 0, 5, 9, 0)));
+  assert(!isDue('', new Date()));
+
+  const u = 'acct', off = { content: '', comments: '', follows: '', likes: '' };
+  const schedules = { [u]: { ...off, content: '0 10 * * *', likes: '0 10 * * *', follows: '30 12 * * *' } };
+  const at = (hh, mm, day = 1, s = 10) => new Date(2026, 0, day, hh, mm, s);
+  const started = [];
+  const run = (_a, name, task) => { started.push(task); tasks.runs[name] = { task, running: true, message: '' }; };
+  const agents = { [u]: { browser: {}, status: 'IDLE' } };
+
+  assert.deepEqual(await tick(agents, schedules, at(10, 1), run), []);                          // nothing due
+  let log = await tick({}, schedules, at(10, 0, 1), run);                                      // not running
+  assert.equal(log.length, 2); assert(log.every(l => /not running/.test(l)));
+
+  // Two tasks due together: the first starts, the second waits until the account is free.
+  log = await tick(agents, schedules, at(10, 0, 2), run);
+  assert.deepEqual(started, ['content']); assert.match(log[0], /started scheduled content/);
+  assert.deepEqual(await tick(agents, schedules, at(10, 0, 2, 40), run), [], 'same minute: no double, likes still waiting');
+  tasks.runs[u].running = false;
+  log = await tick(agents, schedules, at(10, 1, 2), run);
+  assert.deepEqual(started, ['content', 'likes']);
+
+  // A waiting run gives up after WAIT_MS.
+  log = await tick(agents, schedules, at(12, 30, 2), run);                                       // follows due, account busy
+  assert.deepEqual(log, []);
+  log = await tick(agents, schedules, new Date(at(12, 30, 2).getTime() + WAIT_MS + 60000), run);
+  assert.match(log[0], /follows \(busy for 30 minutes/);
+  tasks.runs[u].running = false;
+
+  // Backed-up queue and the daily like cap skip the run.
+  for (let i = 0; i < LIMITS.content; i++) store.save(store.create(u, '', 'https://www.instagram.com/p/x/', ''));
+  for (let i = 0; i < tasks.LIKES_PER_DAY; i++) store.addLike(u, `https://www.instagram.com/p/like${i}/`);
+  log = await tick(agents, schedules, at(10, 0, 3), run);
+  assert(log.some(l => /content \(6\+ posts already waiting/.test(l)) && log.some(l => /likes \(daily like limit/.test(l)));
+  assert.deepEqual(started, ['content', 'likes']);
+  console.log('PASS: cron matching, per-task schedules, waiting for a busy account, give-up, queue and like limits.');
+  fs.rmSync(process.env.REVIEW_DIR, { recursive: true, force: true });
+})().catch(e => { console.error(e); process.exit(1); });

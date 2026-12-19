@@ -35,7 +35,8 @@ export const runGoal = async (
     agents: Record<string, IAgent>,
     username: string,
     goal: string,
-    maxTurns = 40
+    maxTurns = 40,
+    review?: { tools: any[]; instructions: string }
 ): Promise<GoalResult> => {
     const logger = getLogger(username, "goal");
     const agent = agents[username];
@@ -83,7 +84,7 @@ export const runGoal = async (
             return { content: [{ type: "text", text: "Recorded. Stop now." }] };
         });
 
-    const tools = [
+    let tools = [
         tool("observe", "Screenshot plus the numbered interactive elements of the current page.", {}, async () => { steps.push("observe"); return view("observed"); }),
         action("click", "Click the element with this id.", { id: z.number().int() }),
         action("type", "Click the element with this id and type text into it; enter presses Enter afterwards.", {
@@ -101,15 +102,20 @@ export const runGoal = async (
         finish("failed", "The goal can't be achieved.", "reason"),
         finish("needs_human", "A person must act (CAPTCHA, security check, 2FA, action blocked).", "reason"),
     ];
+    if (review) {
+        // Research can navigate and inspect, but cannot type, upload, follow or interact socially.
+        tools = tools.filter(t => !["click", "type", "press", "upload"].includes(t.name));
+        tools.push(...review.tools);
+    }
     const server = createSdkMcpServer({ name: "browser", version: "1.0.0", tools });
 
-    agent.status = AgentStatus.GOAL;
+    agent.status = AgentStatus.BUSY;
     try {
         const run = query({
             prompt: `Goal: ${goal}`,
             options: {
                 model: MODEL,
-                systemPrompt: SYSTEM,
+                systemPrompt: SYSTEM + (review ? "\n" + review.instructions : ""),
                 mcpServers: { browser: server },
                 tools: [], // no built-in tools: no shell, no files
                 allowedTools: tools.map((t: any) => `mcp__browser__${t.name}`),

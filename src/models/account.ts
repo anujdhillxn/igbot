@@ -1,49 +1,25 @@
 import mongoose from "mongoose";
-import { IAccount, IAccountModel, IImageMeta } from "../types/model";
 
-const imageMetaSchema: mongoose.Schema<IImageMeta> = new mongoose.Schema({
-    name: {
-        type: String,
-        required: true,
-    },
-    posted: {
-        type: Boolean,
-        required: true,
-        default: false,
-    },
+// One document per Instagram account: its login, the persona its runs write for,
+// and a cron schedule per task. Drafts, comments and suggestions live in media/review/.
+// Older documents may still carry 2024 fields (images, videos, hashtags); they are ignored.
+
+export const TASKS = ["content", "comments", "follows", "likes"] as const;
+export type Task = (typeof TASKS)[number];
+export type Schedule = Record<Task, string>; // 5-field cron, server-local time; "" = off
+
+export interface IAccount {
+    username: string;
+    password: string;
+    persona: string;
+    schedule: Schedule;
+}
+
+const accountSchema = new mongoose.Schema<IAccount>({
+    username: { type: String, required: true },
+    password: { type: String, required: true },
+    persona: { type: String, default: "" },
+    schedule: Object.fromEntries(TASKS.map((t) => [t, { type: String, default: "" }])),
 });
 
-const accountSchema: mongoose.Schema<IAccount> = new mongoose.Schema({
-    username: {
-        type: String,
-        required: true,
-    },
-    password: {
-        type: String,
-        required: true,
-    },
-    active: {
-        type: Boolean,
-        required: true,
-        default: false,
-    },
-    images: {
-        type: [imageMetaSchema],
-        required: true,
-        default: [],
-    },
-    videos: {
-        type: [String],
-        required: true,
-        default: [],
-    },
-    hashtags: {
-        type: String,
-        required: false,
-        default: "",
-    },
-});
-export default mongoose.model<IAccount, IAccountModel>(
-    "Account",
-    accountSchema
-);
+export default mongoose.model<IAccount>("Account", accountSchema);
