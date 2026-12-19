@@ -5,6 +5,7 @@ import Account from "../models/account";
 import { AgentStatus, IAgent, IMessage } from "../types/logic";
 import { dismissPrompts, handOff, isSecurityCheck, loadSession, saveSession } from "./handoff";
 import { installCursor } from "./monitor";
+import { cancelAll } from "./review/queue";
 
 chromium.use(StealthPlugin());
 
@@ -16,6 +17,7 @@ export const stopAgent = async (
     username: string
 ): Promise<IMessage> => {
     const agent = agents[username];
+    cancelAll(username); // queued work never runs on a stopped account
     if (agent) {
         delete agents[username];
         await agent.browser.close().catch(() => {});

@@ -55,6 +55,12 @@
   #actions .row button { padding: 5px 9px; font-size: 13px; }
   #actions [hidden] { display: none; }
   #stop { margin-left: auto; }
+  #queue { list-style: none; margin: 8px 0 0; padding: 0; display: grid; gap: 4px; }
+  #queue:empty { display: none; }
+  #queue li { display: flex; align-items: center; gap: 8px; font-size: 12px; padding: 4px 4px 4px 8px; border: 1px solid var(--line); border-radius: 6px; background: #141414; }
+  #queue li.running { border-color: #3d6896; }
+  #queue .job-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #actions #queue button { padding: 0 7px; font-size: 12px; }
   #review-message { margin: 8px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; min-height: 1em; }
   #panel-tabs { display: flex; border-bottom: 1px solid var(--line); padding: 0 6px; }
   #panel-tabs button { border: 0; border-bottom: 2px solid transparent; border-radius: 0; background: none; padding: 9px 10px; color: var(--muted); }
@@ -69,7 +75,7 @@
   .card-head { display: flex; justify-content: space-between; gap: 8px; align-items: center; margin-bottom: 8px; }
   .card-head b { font-size: 13px; }
   .pill { font-size: 11px; padding: 1px 7px; border-radius: 9px; background: #2a2a2a; color: #bbb; white-space: nowrap; }
-  .pill.uncertain { background: #4a3510; color: #f6c26b; } .pill.publishing { background: #1d3550; color: #9bc3ff; } .pill.published { background: #1f3b29; color: #8fd4a2; }
+  .pill.uncertain { background: #4a3510; color: #f6c26b; } .pill.queued { background: #2b2b45; color: #bdbdf5; } .pill.publishing { background: #1d3550; color: #9bc3ff; } .pill.published { background: #1f3b29; color: #8fd4a2; }
   .pill.followed { background: #1f3b29; color: #8fd4a2; }
   .card textarea { margin: 8px 0 4px; }
   .card .row { margin-top: 8px; }
@@ -80,7 +86,7 @@
   .media-item img, .media-item video { width: 160px; height: 180px; object-fit: contain; background: #080808; border-radius: 4px; display: block; }
   .media-item button { width: 100%; margin-top: 4px; padding: 3px; font-size: 12px; }
   .card.picked { border-color: var(--accent); }
-  .item-media img, .item-media video { width: 100%; max-height: 220px; object-fit: contain; background: #080808; border-radius: 4px; display: block; }
+  .item-media img, .item-media video { width: 100%; height: 220px; object-fit: contain; background: #080808; border-radius: 4px; display: block; }
   .compose { border-color: var(--accent); background: #161b22; }
   @media (min-width: 900px) { .compose { position: sticky; top: 0; z-index: 2; } }
   .thumbs { display: flex; gap: 8px; overflow-x: auto; padding-bottom: 4px; }
@@ -129,9 +135,9 @@
         <button data-run="comments">Draft comments</button>
         <button data-run="follows">Find accounts</button>
         <button data-run="likes">Like posts</button>
-        <button id="capture" title="Save the post open in the live browser as a draft">Save open post</button>
         <button id="stop" class="reject">Stop</button>
       </div>
+      <ol id="queue" aria-label="Queue"></ol>
       <p id="agent-message" role="status"></p>
       <p id="review-message" class="muted" role="status"></p>
     </div>
@@ -184,7 +190,7 @@
   let current = decodeURIComponent(location.hash.slice(1)) || (location.pathname.split("/")[2] || "");
   let accounts = [], agentMessage = { text: "", error: false }, agentMessageTimer;
   const starting = new Set();
-  let loadedAccount = null, reviewData = null, reviewRequest = 0, dirtyPersona = false, dirtySchedule = false, showDone = false;
+  let loadedAccount = null, reviewData = null, renderedData = null, reviewRequest = 0, dirtyPersona = false, dirtySchedule = false, showDone = false;
   const drafts = new Map(), variantPref = new Map();
   // The post being put together, per account: item ids in order, and its caption.
   const composing = new Map();
@@ -193,7 +199,8 @@
   const link = (label, href) => { const a = text("a", label); a.href = href; a.target = "_blank"; a.rel = "noopener noreferrer"; return a; };
   const button = (label, fn, cls) => { const b = text("button", label, cls); b.onclick = fn; return b; };
   const reviewBase = (name = current) => "/review/" + encodeURIComponent(name);
-  const open = (s) => ["pending", "publishing", "uncertain"].includes(s.status);
+  const open = (s) => ["pending", "queued", "publishing", "uncertain"].includes(s.status);
+  const queued = (key) => (reviewData?.queue || []).some((j) => j.key === key);
   const agentOf = (name = current) => accounts.find((a) => a.username === name);
   async function api(url, method = "GET", body) {
     const response = await fetch(url, { method, headers: { "Content-Type": "application/json" }, body: body === undefined ? undefined : JSON.stringify(body) });
@@ -221,7 +228,10 @@
   }
   async function stopAgent() {
     const name = current, a = agentOf(name);
-    if (a?.status === "BUSY" && !confirm(`${name} is in the middle of something (a run or a publish). Stop anyway? A publish in progress would need checking on Instagram.`)) return;
+    const waiting = (reviewData?.queue || []).filter((j) => j.state === "queued").length, warn = [];
+    if (a?.status === "BUSY") warn.push(`${name} is in the middle of something (a run or a publish). A publish in progress would need checking on Instagram.`);
+    if (waiting) warn.push(`${waiting} job${waiting > 1 ? "s" : ""} waiting in the queue will be dropped.`);
+    if (warn.length && !confirm(warn.join("\n") + "\nStop anyway?")) return;
     try { say(await api("/agents/stop", "POST", { username: name }), false, 5000); } catch (e) { say(e.message, true); }
     await refresh();
   }
@@ -243,9 +253,10 @@
     $("start").disabled = !a || isStarting;
     $("start").textContent = isStarting ? "Starting…" : a?.status === "ERROR" ? "Restart" : "Start";
     $("headless").parentElement.hidden = isStarting;
-    const idle = a?.status === "IDLE", busyRun = !!reviewData?.run?.running;
-    const why = !running ? "Start the account first" : !idle ? `Account is ${STATUS[a.status] || a.status}` : busyRun ? "A run is in progress" : "";
-    document.querySelectorAll("#runs button:not(#stop)").forEach((b) => { b.disabled = !!why; b.title = why || b.dataset.title || ""; });
+    // Runs go into the account's queue; each kind can wait there once.
+    document.querySelectorAll("#runs button:not(#stop)").forEach((b) => {
+      const inQueue = queued("run:" + b.dataset.run); b.disabled = inQueue; b.title = inQueue ? "Already in the queue" : b.dataset.title || "";
+    });
     if (reviewData) document.querySelector('[data-run="likes"]').textContent = `Like posts · ${reviewData.likesToday}/${reviewData.likesPerDay}`;
     if (reviewData?.run?.message) messageEl.textContent = reviewData.run.message;
   }
@@ -275,7 +286,8 @@
     for (const t of TASKS) document.querySelector(`[data-next="${t}"]`).textContent =
       nextRuns[t] ? "next " + new Date(nextRuns[t]).toLocaleString([], { weekday: "short", hour: "2-digit", minute: "2-digit" }) : "";
   }
-  async function loadReview(reset = false) {
+  // force: redraw even if the data is unchanged (local state like the post being composed changed).
+  async function loadReview(reset = false, force = false) {
     const name = current, request = ++reviewRequest;
     if (!name) return;
     try {
@@ -288,19 +300,39 @@
       $("count-comments").textContent = data.comments.filter(open).length || "";
       $("count-follows").textContent = data.suggestions.filter((s) => s.status === "pending").length || "";
       updateControls();
-      // Don't redraw under someone typing in a card.
+      // Don't redraw under someone typing in a card, or when nothing changed: a redraw
+      // rebuilds every card, so pictures reload, videos restart and the list jumps.
       const typing = ["TEXTAREA", "INPUT"].includes(document.activeElement?.tagName) && document.activeElement.closest(".card");
-      if (!typing) renderReview();
+      renderQueue();
+      const shown = JSON.stringify([data.threads, data.comments, data.suggestions, data.edits, data.queue]);
+      if (!typing && (force || shown !== renderedData)) { renderedData = shown; renderReview(); }
     } catch (e) { if (name === current) messageEl.textContent = e.message; }
   }
   function showAccount() {
     if (loadedAccount === current) return;
-    loadedAccount = current; dirtyPersona = false; dirtySchedule = false; reviewData = null; say(""); messageEl.textContent = ""; personaEl.value = "";
+    loadedAccount = current; dirtyPersona = false; dirtySchedule = false; reviewData = null; renderedData = null; say(""); messageEl.textContent = ""; personaEl.value = "";
     for (const t of TASKS) cronEl[t].value = "";
     $("persona-status").textContent = ""; $("schedule-status").textContent = "";
-    for (const id of ["threads", "comments", "suggestion-list", "count-posts", "count-comments", "count-follows"]) $(id).replaceChildren();
+    for (const id of ["threads", "comments", "suggestion-list", "queue", "count-posts", "count-comments", "count-follows"]) $(id).replaceChildren();
     $("compose").hidden = true;
     loadReview(true);
+  }
+
+  // ---- queue: what the account will do next, in order ----
+  function renderQueue() {
+    $("queue").replaceChildren(...(reviewData?.queue || []).map((j) => {
+      const li = text("li", "", j.state), running = j.state === "running";
+      li.append(text("span", j.label, "job-label"), text("span", running ? "running" : "waiting", running ? "muted working" : "muted"));
+      if (!running) {
+        const x = button("✕", async () => {
+          x.disabled = true;
+          try { await api(reviewBase() + "/queue/" + j.id, "DELETE"); } catch (e) { messageEl.textContent = e.message; }
+          await loadReview(false, true);
+        });
+        x.title = "Take out of the queue"; x.setAttribute("aria-label", "Cancel " + j.label); li.append(x);
+      }
+      return li;
+    }));
   }
 
   // ---- cards ----
@@ -308,7 +340,7 @@
     const row = text("div", "", "row"), all = (on) => row.querySelectorAll("button").forEach((b) => b.disabled = !on);
     for (const [label, fn, cls] of items) row.append(button(label, async () => {
       const name = current; all(false);
-      try { await fn(); if (current === name) await loadReview(); } catch (e) { if (name === current) messageEl.textContent = e.message; all(true); }
+      try { await fn(); if (current === name) await loadReview(false, true); } catch (e) { if (name === current) messageEl.textContent = e.message; all(true); }
     }, cls));
     return row;
   }
@@ -415,7 +447,7 @@
     if (!reviewData) return;
     const fill = (id, items, make, emptyText) => { const el = $(id); el.replaceChildren(...items.map(make)); if (!items.length) el.append(text("p", emptyText, "empty-note")); };
     renderCompose();
-    fill("threads", reviewData.threads.filter((t) => showDone || open(t)), threadCard, "Nothing to review. Find posts, or open a post in the browser and Save open post.");
+    fill("threads", reviewData.threads.filter((t) => showDone || open(t)), threadCard, "Nothing to review. Find posts looks for memes to repost.");
     fill("comments", reviewData.comments.filter((c) => showDone || open(c)), commentCard, "No comment drafts. Draft comments writes some for you to approve.");
     fill("suggestion-list", reviewData.suggestions.filter((s) => showDone || s.status === "pending"), (s) => {
       const box = text("div", "", "suggestion"), top = text("div", "", "card-head"), who = text("span", "");
@@ -425,7 +457,8 @@
       box.append(top, text("p", s.reason));
       s.evidence.forEach((url, i) => box.append(link("Post " + (i + 1) + " ↗", url), " "));
       if (s.result) box.append(text("p", s.result, s.status === "pending" ? "muted error-text" : "muted"));
-      if (s.status === "pending") {
+      if (s.status === "pending" && queued("follow:" + s.username)) top.append(text("span", "queued", "pill queued"));
+      else if (s.status === "pending") {
         const url = reviewBase() + "/suggestions/" + encodeURIComponent(s.username);
         box.append(actionRow([["Follow", () => api(url + "/follow", "POST"), "approve"], ["Dismiss", () => api(url + "/dismiss", "POST"), "reject"]]));
       }
@@ -440,12 +473,9 @@
   document.querySelectorAll("[data-run]").forEach((b) => b.onclick = async () => {
     try {
       if (dirtyPersona) throw new Error("Save your persona first (Settings).");
-      await api(reviewBase() + "/run/" + b.dataset.run, "POST", {}); await loadReview();
+      await api(reviewBase() + "/run/" + b.dataset.run, "POST", {}); await loadReview(false, true);
     } catch (e) { messageEl.textContent = e.message; }
   });
-  $("capture").onclick = async () => {
-    try { await api(reviewBase() + "/capture", "POST", { caption: "" }); showPanel("posts"); await loadReview(); } catch (e) { messageEl.textContent = e.message; }
-  };
   personaEl.oninput = () => { dirtyPersona = true; $("persona-status").textContent = "Unsaved"; };
   $("save-persona").onclick = async () => {
     const name = current, value = personaEl.value;

@@ -21,6 +21,8 @@ const { chromium } = require('playwright');
   let lastGoal, finish;
   goal.runGoal = async (...args) => { lastGoal = args[2]; return new Promise(resolve => { finish = resolve; }); };
   const settle = () => new Promise(r => setImmediate(r));
+  const queue = require('../dist/services/review/queue');
+  const drained = async () => { for (let i = 0; i < 200 && queue.jobs('testaccount').length; i++) await new Promise(r => setTimeout(r, 25)); assert.deepEqual(queue.jobs('testaccount'), []); };
   // Stub Instagram follows.
   const followCalls = [], followResult = { value: 'followed' };
   require('../dist/services/review/follow').instagram.follow = async (_page, target) => {
@@ -151,10 +153,13 @@ const { chromium } = require('playwright');
     assert.equal((await api(`/comments/${c.id}`, 'PATCH', { version: r.data.version, text: '  ' })).status, 400);
     r = await api(`/comments/${c.id}/approve`, 'POST', { version: r.data.version, text: 'he pays rent' });
     assert.equal(r.status, 202); assert(lastGoal.includes('https://www.instagram.com/p/abc/') && lastGoal.includes('"he pays rent"'));
-    assert.equal((await api(`/comments/${reply.id}/approve`, 'POST', { version: reply.version, text: 'every day' })).status, 400, 'one publish at a time');
+    r = await api(`/comments/${reply.id}/approve`, 'POST', { version: reply.version, text: 'every day' });
+    assert.equal(r.status, 202, 'a second publish queues'); assert.equal(r.data.status, 'queued');
+    assert.deepEqual(queue.jobs('testaccount').map(j => j.state), ['running', 'queued']);
+    assert(!lastGoal.includes('@fan1'), 'waits for the first publish');
     finish({ status: 'failed', message: 'limit hit', steps: [] }); await settle();
     assert.equal(store.getComment('testaccount', c.id).status, 'pending', 'never started → back to pending');
-    await api(`/comments/${reply.id}/approve`, 'POST', { version: reply.version, text: 'every day' });
+    assert.equal(store.getComment('testaccount', reply.id).status, 'publishing', 'the next job starts');
     assert(lastGoal.includes('@fan1') && lastGoal.includes('Reply'));
     finish({ status: 'failed', message: 'unclear', steps: ['click'] }); await settle();
     let u = store.getComment('testaccount', reply.id); assert.equal(u.status, 'uncertain');
@@ -169,23 +174,106 @@ const { chromium } = require('playwright');
     sug('catpage'); sug('dogpage'); sug('privatepage'); sug('uipage');
     assert.equal(store.suggestions('testaccount')[0].status, 'pending');
     followResult.value = new Error("Couldn't find a Follow button on @catpage's profile");
-    r = await api('/suggestions/catpage/follow', 'POST'); assert.equal(r.status, 400); assert.match(r.data.message, /Follow button/);
+    r = await api('/suggestions/catpage/follow', 'POST'); assert.equal(r.status, 202); assert.equal(r.data.job.label, 'Follow @catpage');
+    assert.equal((await api('/suggestions/catpage/follow', 'POST')).status, 400, 'not queued twice');
+    await drained();
     assert.equal(store.getSuggestion('testaccount', 'catpage').status, 'pending'); assert.match(store.getSuggestion('testaccount', 'catpage').result, /Follow button/);
     assert.equal(app.locals.agents.testaccount.status, 'IDLE', 'the account is freed after a failed follow');
     followResult.value = 'followed';
-    r = await api('/suggestions/catpage/follow', 'POST'); assert.equal(r.status, 200); assert.equal(r.data.status, 'followed'); assert.equal(r.data.result, undefined);
+    assert.equal((await api('/suggestions/catpage/follow', 'POST')).status, 202); await drained();
+    assert.equal(store.getSuggestion('testaccount', 'catpage').status, 'followed'); assert.equal(store.getSuggestion('testaccount', 'catpage').result, undefined);
     assert.deepEqual(followCalls, ['catpage', 'catpage']);
     assert.equal((await api('/suggestions/catpage/follow', 'POST')).status, 400, 'already followed');
     followResult.value = 'requested';
-    assert.equal((await api('/suggestions/privatepage/follow', 'POST')).data.result, 'Follow requested (private account).');
+    await api('/suggestions/privatepage/follow', 'POST'); await drained();
+    assert.equal(store.getSuggestion('testaccount', 'privatepage').result, 'Follow requested (private account).');
     followResult.value = 'followed';
     assert.equal((await api('/suggestions/dogpage/dismiss', 'POST')).data.status, 'dismissed');
     assert.equal((await api('/suggestions/dogpage/follow', 'POST')).status, 400);
     assert.equal((await api('/suggestions/nobody/follow', 'POST')).status, 404);
     assert.throws(() => sug('dogpage'), /already dismissed/); assert.throws(() => sug('catpage'), /already followed/);
     app.locals.agents.testaccount.status = 'BUSY';
-    assert.equal((await api('/suggestions/uipage/follow', 'POST')).status, 400, 'needs an idle account');
+    assert.equal((await api('/suggestions/uipage/follow', 'POST')).status, 202, 'a busy account queues the follow');
+    await new Promise(r => setTimeout(r, 150)); assert.equal(followCalls.length, 3, 'and does not follow yet');
+    assert.equal((await api(`/queue/${queue.jobs('testaccount')[0].id}`, 'DELETE')).status, 200);
+    assert.equal(store.getSuggestion('testaccount', 'uipage').status, 'pending'); assert.deepEqual(queue.jobs('testaccount'), []);
     app.locals.agents.testaccount.status = 'IDLE';
+
+    // What the user approved: drafts are kept next to what was approved, and runs see it.
+    assert.equal(store.get('testaccount', slide2.id).draftCaption, 'from elsewhere', 'the suggested caption is kept when the posted one differs');
+    assert.equal(store.getComment('testaccount', c.id).draft, 'he lives there now', 'the drafted comment is kept once edited');
+    assert.equal(store.getComment('testaccount', reply.id).draft, undefined, 'unchanged comments keep no draft');
+    const h = store.history('testaccount');
+    assert.equal(h.posted.length, 1, 'one post of two items'); assert.equal(h.posted[0].caption, 'dump #1'); assert.equal(h.posted[0].items, 2);
+    assert(['old caption', 'from elsewhere'].includes(h.posted[0].suggested));
+    assert.equal(h.rejectedItems.length, 4);
+    assert.deepEqual(h.approvedComments.map(x => x.text), ['every day'], 'pending comments are not approved yet');
+    assert.deepEqual(h.followed.map(x => x.username).sort(), ['catpage', 'privatepage']); assert.deepEqual(h.dismissed.map(x => x.username), ['dogpage']);
+    const nope = store.createComment('testaccount', { target: 'https://www.instagram.com/p/nope/', origin: 'feed', context: 'dog in a hat', text: 'this is so me fr' });
+    store.rejectComment('testaccount', nope.id, nope.version);
+    assert.deepEqual(store.history('testaccount').rejectedComments, [{ text: 'this is so me fr', on: 'dog in a hat' }]);
+    const goalFor = async (task) => { const before = lastGoal; assert.equal((await api(`/run/${task}`, 'POST')).status, 202); for (let i = 0; lastGoal === before && i < 200; i++) await new Promise(r => setTimeout(r, 25)); };
+    await goalFor('comments');
+    assert(lastGoal.includes('"approvedComments":[{"text":"every day"') && lastGoal.includes('"rejectedComments":[{"text":"this is so me fr"'), 'the comment run sees earlier decisions');
+    finish({ status: 'done', message: 'ok' }); await settle();
+    await goalFor('follows');
+    assert(lastGoal.includes('"dismissed":[{"username":"dogpage"'), 'the follow run sees dismissed accounts');
+    finish({ status: 'done', message: 'ok' }); await settle();
+    delete require('../dist/services/review/tasks').runs.testaccount;
+
+    // The queue: a busy account queues everything in order; waiting jobs can be taken out.
+    {
+      app.locals.agents.testaccount.status = 'BUSY';
+      const q = item(await sharp(jpg).modulate({ brightness: 0.1 }).toBuffer());
+      assert.equal((await api('/run/content', 'POST')).status, 202);
+      assert.equal((await api('/run/content', 'POST')).status, 400, 'the same run is not queued twice');
+      r = await post([{ id: q.id, version: q.version }], 'later');
+      assert.equal(r.status, 202); assert.equal(store.get('testaccount', q.id).status, 'queued');
+      assert.deepEqual((await api('')).data.queue.map(j => [j.label, j.state]), [['Find posts', 'queued'], ['Post: picture', 'queued']]);
+      const [runJob, postJob] = queue.jobs('testaccount');
+      assert.equal((await api(`/queue/${postJob.id}`, 'DELETE')).status, 200);
+      const back = store.get('testaccount', q.id); assert.equal(back.status, 'pending'); assert.match(back.result, /Taken out of the queue/);
+      assert.equal((await api(`/queue/${postJob.id}`, 'DELETE')).status, 404);
+      app.locals.agents.testaccount.status = 'IDLE'; queue.pump(app.locals.agents, 'testaccount');
+      assert.equal(queue.jobs('testaccount')[0].state, 'running', 'starts once the account is idle');
+      assert.equal((await api(`/queue/${runJob.id}`, 'DELETE')).status, 400, 'a running job cannot be taken out');
+      finish({ status: 'done', message: 'ok' }); await drained();
+      delete require('../dist/services/review/tasks').runs.testaccount;
+      store.save(store.markQueued(store.get('testaccount', q.id))); store.recoverPublishing();
+      assert.equal(store.get('testaccount', q.id).status, 'pending', 'after a restart, what was queued is back in review');
+      assert.match(store.get('testaccount', q.id).result, /Server restarted before/);
+      store.reject('testaccount', q.id, store.get('testaccount', q.id).version);
+    }
+
+    // Same-meme detection: copies match, a different punchline on the same template doesn't.
+    {
+      const { fingerprint, sameMeme } = require('../dist/services/review/fingerprint');
+      const { saveFound } = require('../dist/services/review/collect');
+      const meme = (top, bottom) => sharp(Buffer.from(`<svg width="900" height="900"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#3a6"/><stop offset="1" stop-color="#235"/></linearGradient></defs>` +
+        `<rect width="900" height="900" fill="url(#g)"/><circle cx="300" cy="420" r="160" fill="#e9c"/><rect x="520" y="300" width="250" height="300" fill="#fd7"/><circle cx="640" cy="380" r="60" fill="#333"/>` +
+        `<text x="450" y="110" font-size="70" font-family="DejaVu Sans" font-weight="bold" fill="white" stroke="black" stroke-width="4" text-anchor="middle">${top}</text>` +
+        `<text x="450" y="840" font-size="70" font-family="DejaVu Sans" font-weight="bold" fill="white" stroke="black" stroke-width="4" text-anchor="middle">${bottom}</text></svg>`)).jpeg().toBuffer();
+      const original = await meme('WHEN THE CODE', 'WORKS FIRST TRY');
+      const f = await fingerprint(original);
+      for (const [name, bytes, same] of [
+        ['resized, re-compressed copy', await sharp(original).resize(400).jpeg({ quality: 40 }).toBuffer(), true],
+        ['brighter copy', await sharp(original).modulate({ brightness: 1.15 }).toBuffer(), true],
+        ['same template, different punchline', await meme('WHEN THE CODE', 'COMPILES SOMEHOW'), false],
+        ['unrelated picture', jpg, false],
+      ]) assert.equal(sameMeme(f, await fingerprint(bytes)), same, name);
+      const found = (bytes, source = 'https://www.instagram.com/p/fp/') => saveFound('testaccount', { bytes, kind: 'image', ext: 'jpg', caption: '', source, note: '' });
+      const saved = await found(original);
+      assert(saved.media[0].fp, 'saved with a fingerprint');
+      await assert.rejects(found(await sharp(original).resize(500).jpeg({ quality: 50 }).toBuffer(), 'https://www.instagram.com/p/repost/'), /Already in the review queue; not saved/);
+      const other = await found(await meme('WHEN THE CODE', 'COMPILES SOMEHOW'), 'https://www.instagram.com/p/fp2/');
+      store.reject('testaccount', saved.id, saved.version);
+      assert(store.get('testaccount', saved.id).seen.length === 1, 'fingerprint kept after the files are deleted');
+      await assert.rejects(found(await sharp(original).resize(600).toBuffer()), /Rejected before/);
+      await assert.rejects(found(store.findMedia(store.get('testaccount', t.id), t.media[0].id) && fs.readFileSync(path.join(store.threadDir('testaccount', t.id), t.media[0].file))), /Already posted on @testaccount/,
+        'an old item without a fingerprint gets one and matches');
+      assert(store.get('testaccount', t.id).media[0].fp, 'backfilled');
+      store.reject('testaccount', other.id, other.version);
+    }
 
     // Editing tools.
     {
@@ -198,10 +286,12 @@ const { chromium } = require('playwright');
       const { data: d } = await sharp(await s.jpeg()).extract(box).raw().toBuffer({ resolveWithObject: true });
       let white = 0; for (let i = 0; i < d.length; i += 3) if (d[i] > 220 && d[i + 1] > 220 && d[i + 2] > 220) white++;
       assert(white > 1000, 'white text was drawn');
-      await s.eraseText(box, 'light');
+      assert.equal(typeof s.eraseText, 'undefined', 'no background rebuilding, only boxes');
+      await s.fill({ left: box.left - 4, top: box.top - 4, width: box.width + 8, height: box.height + 8 }, 'auto');
       const { data: e } = await sharp(await s.jpeg()).extract(box).raw().toBuffer({ resolveWithObject: true });
-      let left = 0; for (let i = 0; i < e.length; i += 3) if (!near([e[i], e[i + 1], e[i + 2]], [0x33, 0x55, 0x77], 40)) left++;
-      assert(left < e.length / 3 * 0.01, `erase rebuilds the background (${left} pixels off)`);
+      let left = 0; for (let i = 0; i < e.length; i += 3) if (!near([e[i], e[i + 1], e[i + 2]], [0x33, 0x55, 0x77], 12)) left++;
+      assert.equal(left, 0, 'an "auto" box takes the surrounding colour and covers the text');
+      s.undo();
       await s.fill({ left: 0, top: 0, width: 50, height: 50 }, '#000000'); assert(near(await pixel(s, 25, 25), [0, 0, 0]));
       s.undo(); assert(near(await pixel(s, 25, 25), [0x33, 0x55, 0x77]));
       await s.addPanel('bottom', 50, '#ffffff'); assert.deepEqual(await s.size(), { width: 400, height: 350 }); assert(near(await pixel(s, 200, 340), [255, 255, 255]));
@@ -278,6 +368,7 @@ const { chromium } = require('playwright');
     await page.getByLabel('Post caption').fill('ui dump');
     await btn('Post these 2 together').click();
     await page.locator('#compose').waitFor({ state: 'hidden' });
+    await page.locator('#queue li.running', { hasText: 'Post: carousel of 2' }).waitFor();
     const uiFiles = JSON.parse(lastGoal.match(/exact order: (\[[^\]]*\])/)[1]).map(f => path.basename(f));
     assert.deepEqual(uiFiles, [p3.media[0].file, store.get('testaccount', p1.id).modified.media[0].file], 'order and modified version kept');
     assert(lastGoal.includes('"ui dump"'));
@@ -308,6 +399,6 @@ const { chromium } = require('playwright');
     await page.setViewportSize({ width: 1280, height: 900 }); await page.screenshot({ path: '/tmp/igbot-review-desktop.png' });
     await btn('Reject').click(); await page.getByText('Nothing to review.', { exact: false }).waitFor();
     assert.deepEqual(errors, []);
-    console.log('PASS: settings (persona, cron schedule), items, multi-item posts (order, versions, group resolve), Claude edits (stubbed) and editing tools, modified versions, rejection, follow suggestions (follow, dismiss, failure), comment drafts (dedupe, edit, approve, failed start, uncertain, resolve, restart recovery), monitor UI (start/stop, tabs, settings, composing a post, follows) desktop/mobile.');
+    console.log('PASS: settings (persona, cron schedule), items, multi-item posts (order, versions, group resolve), Claude edits (stubbed) and editing tools (boxes, auto colour), modified versions, rejection, same-meme detection (copies, edits, rejected, backfill), follow suggestions (follow, dismiss, failure), comment drafts (dedupe, edit, approve, failed start, uncertain, resolve, restart recovery), approval history shown to runs, monitor UI (start/stop, tabs, settings, composing a post, follows) desktop/mobile.');
   } finally { if (browser) await browser.close(); await new Promise(r => server.close(r)); fs.rmSync(root, { recursive: true, force: true }); }
 })().catch(e => { console.error(e); process.exitCode = 1; });

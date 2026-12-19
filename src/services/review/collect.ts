@@ -7,23 +7,29 @@ import { execFile } from 'child_process';
 import { promisify } from 'util';
 const execFileAsync = promisify(execFile);
 import * as store from './store';
+import { fingerprint } from './fingerprint';
 
 export function postUrl(raw: string) {
     const url = new URL(raw);
     if (!/(^|\.)instagram\.com$/.test(url.hostname) || !/^\/(?:[^/]+\/)?(?:p|reel|reels)\/[\w-]+\/?$/.test(url.pathname)) throw new Error('Open an individual Instagram post or reel first');
     return url.origin + url.pathname;
 }
+// Saves one found picture or reel as a new item, unless this account already has
+// the same meme (posted, queued or rejected): then it says so instead.
+export async function saveFound(username: string, x: { bytes: Buffer; kind: store.Media['kind']; ext: string; caption: string; source: string; note: string }) {
+    const fp = x.kind === 'image' ? await fingerprint(x.bytes) : undefined;
+    const same = store.findByHash(username, store.hashOf(x.bytes)) || (fp && await store.findSameMeme(username, fp));
+    if (same) throw new Error(`${store.alreadyHave(same)}; not saved. Find a different one.`);
+    const slide = store.list(username).filter(t => t.source === x.source).length + 1;
+    return store.addMedia(store.create(username, x.caption, x.source, x.note, slide), x.bytes, x.kind, x.ext, fp);
+}
+
 // Saves the picture or reel showing in the open post as a new review item. For a
 // carousel, each slide is its own item (save, next slide, save again).
 export async function capture(page: Page, username: string, caption: string, note: string) {
     if (caption.length > 2200) throw new Error('Caption is too long');
     const source = postUrl(page.url());
-    const keep = (bytes: Buffer, kind: store.Media['kind'], ext: string) => {
-        const existing = store.findByHash(username, store.hashOf(bytes));
-        if (existing) return { ...existing, alreadySaved: true };
-        const slide = store.list(username).filter(x => x.source === source).length + 1;
-        return store.addMedia(store.create(username, caption, source, note, slide), bytes, kind, ext);
-    };
+    const keep = (bytes: Buffer, kind: store.Media['kind'], ext: string) => saveFound(username, { bytes, kind, ext, caption, source, note });
     const candidate = await page.evaluate(() => {
         const dialogs = Array.from(document.querySelectorAll('[role=dialog]'));
         const scope = dialogs[dialogs.length - 1] || document.querySelector('article') || document.querySelector('main');

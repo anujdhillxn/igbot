@@ -3,11 +3,12 @@ import path from 'path';
 import { execFileSync } from 'child_process';
 import { z } from 'zod';
 import * as store from './store';
+import { fingerprint } from './fingerprint';
 import * as settings from '../accountSettings';
 
 // Modified versions are made by Claude: it looks at the meme and edits it with
-// these tools (erase text, draw text in a matching style, crop, add a caption
-// band), checking each step, then saves. It can't generate new pictures.
+// these tools (cover text with plain boxes, draw text in a matching style, crop,
+// add a caption band), checking each step, then saves. It can't generate pictures.
 
 export type Box = { left: number; top: number; width: number; height: number };
 export interface TextStyle {
@@ -69,61 +70,27 @@ export class EditSession {
         return { width: W, height: H, jpeg: await img.jpeg({ quality: 85 }).toBuffer() };
     }
 
-    // Removes text in a box by rebuilding those pixels from their surroundings
-    // (normalized convolution). mode "light" finds light letters (white meme text)
-    // and grows over their outline; "dark" does the same for dark letters; "area"
-    // rebuilds the whole box. grow = outline width to cover, in pixels.
-    async eraseText(rawBox: Box, mode: 'light' | 'dark' | 'area' = 'light', grow?: number) {
-        const box = await this.clamp(rawBox);
-        const margin = Math.max(16, Math.round(Math.min(box.width, box.height) / 2));
-        const region = await this.clamp({ left: box.left - margin, top: box.top - margin, width: box.width + 2 * margin, height: box.height + 2 * margin });
-        const { data, info } = await sharp(this.current).extract(region).removeAlpha().raw().toBuffer({ resolveWithObject: true });
-        const w = info.width, h = info.height, bx = box.left - region.left, by = box.top - region.top;
-        let mask = new Uint8Array(w * h);
-        for (let y = by; y < by + box.height; y++) for (let x = bx; x < bx + box.width; x++) {
-            const i = y * w + x, lum = 0.299 * data[i * 3] + 0.587 * data[i * 3 + 1] + 0.114 * data[i * 3 + 2];
-            if (mode === 'area' || (mode === 'light' ? lum > 200 : lum < 60)) mask[i] = 1;
-        }
-        if (mode !== 'area') { // grow over the outline and anti-aliased edges, reaching r px past the box
-            const r = Math.round(grow ?? Math.max(4, Math.min(14, box.height * 0.07)));
-            const reach = 3 * r, x0 = Math.max(1, bx - reach), x1 = Math.min(w - 2, bx + box.width + reach), y0 = Math.max(1, by - reach), y1 = Math.min(h - 2, by + box.height + reach);
-            const outline = (i: number) => { const lum = 0.299 * data[i * 3] + 0.587 * data[i * 3 + 1] + 0.114 * data[i * 3 + 2]; return mode === 'light' ? lum < 90 : lum > 170; };
-            // r passes over anything (edges), then up to 2r more through outline-coloured pixels, then 2 to smooth.
-            for (let pass = 0; pass < 3 * r + 2; pass++) {
-                const grown = mask.slice(), onlyOutline = pass >= r && pass < 3 * r;
-                for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) {
-                    const i = y * w + x;
-                    if (!mask[i] && (mask[i - 1] || mask[i + 1] || mask[i - w] || mask[i + w]) && (!onlyOutline || outline(i))) grown[i] = 1;
-                }
-                mask = grown;
-            }
-        }
-        const out = Buffer.from(data), todo = mask.slice();
-        const premult = Buffer.alloc(w * h * 3), weight = Buffer.alloc(w * h);
-        for (let i = 0; i < w * h; i++) if (!mask[i]) { premult[i * 3] = data[i * 3]; premult[i * 3 + 1] = data[i * 3 + 1]; premult[i * 3 + 2] = data[i * 3 + 2]; weight[i] = 255; }
-        // Widening blurs; a pixel is filled once enough real neighbours back its estimate.
-        let sigma = mode === 'area' ? Math.max(4, Math.min(box.width, box.height) / 6) : 3;
-        for (let round = 0; round < 8 && todo.some(Boolean); round++, sigma *= 1.8) {
-            const pb = await sharp(premult, { raw: { width: w, height: h, channels: 3 } }).blur(sigma).raw().toBuffer();
-            // sharp may hand a one-channel image back with more channels; read channel 0.
-            const { data: wb, info: wi } = await sharp(weight, { raw: { width: w, height: h, channels: 1 } }).blur(sigma).raw().toBuffer({ resolveWithObject: true });
-            const need = round === 7 ? 1 : 50, stride = wi.channels;
-            for (let i = 0; i < w * h; i++) {
-                const wv = wb[i * stride];
-                if (!todo[i] || wv < need) continue;
-                const k = 255 / wv;
-                out[i * 3] = Math.min(255, pb[i * 3] * k); out[i * 3 + 1] = Math.min(255, pb[i * 3 + 1] * k); out[i * 3 + 2] = Math.min(255, pb[i * 3 + 2] * k);
-                todo[i] = 0;
-            }
-        }
-        const patch = await sharp(out, { raw: { width: w, height: h, channels: 3 } }).png().toBuffer();
-        await this.commit(await sharp(this.current).composite([{ input: patch, left: region.left, top: region.top }]).png().toBuffer());
-    }
-
+    // A plain box over old text. "auto" takes the most common colour just outside
+    // the box, so it blends into a plain background.
     async fill(rawBox: Box, fillColor: string) {
         const box = await this.clamp(rawBox);
-        const svg = `<svg width="${box.width}" height="${box.height}"><rect width="100%" height="100%" fill="${color(fillColor, '#ffffff')}"/></svg>`;
+        const paint = fillColor === 'auto' ? await this.surroundingColour(box) : color(fillColor, '#ffffff');
+        const svg = `<svg width="${box.width}" height="${box.height}"><rect width="100%" height="100%" fill="${paint}"/></svg>`;
         await this.commit(await sharp(this.current).composite([{ input: Buffer.from(svg), left: box.left, top: box.top }]).png().toBuffer());
+    }
+
+    private async surroundingColour(box: Box) {
+        const ring = await this.clamp({ left: box.left - 6, top: box.top - 6, width: box.width + 12, height: box.height + 12 });
+        const { data, info } = await sharp(this.current).extract(ring).removeAlpha().raw().toBuffer({ resolveWithObject: true });
+        const counts = new Map<number, number>(); let best = 0, bestKey = 0xffffff;
+        for (let y = 0; y < info.height; y++) for (let x = 0; x < info.width; x++) {
+            const gx = ring.left + x, gy = ring.top + y;
+            if (gx >= box.left && gx < box.left + box.width && gy >= box.top && gy < box.top + box.height) continue;
+            const i = (y * info.width + x) * info.channels, k = ((data[i] >> 3) << 10) | ((data[i + 1] >> 3) << 5) | (data[i + 2] >> 3);
+            const n = (counts.get(k) || 0) + 1; counts.set(k, n); if (n > best) { best = n; bestKey = k; }
+        }
+        const c = (shift: number) => (((bestKey >> shift) & 31) << 3 | 4).toString(16).padStart(2, '0');
+        return '#' + c(10) + c(5) + c(0);
     }
 
     // Renders lines of text as a tight transparent image.
@@ -221,7 +188,8 @@ export function startEdit(username: string, threadId: string, mediaId: string | 
             if (!result.saved) throw new Error(result.message);
             const fresh = store.get(username, threadId);
             if (!fresh.media.some(m => m.id === media.id)) throw new Error('That image was removed while Claude was editing');
-            store.setModified(fresh, media.id, store.writeMedia(fresh, await session.jpeg(), 'image', 'jpg'), `Modified: ${result.note}`);
+            const jpeg = await session.jpeg();
+            store.setModified(fresh, media.id, store.writeMedia(fresh, jpeg, 'image', 'jpg', await fingerprint(jpeg)), `Modified: ${result.note}`);
             delete edits[k];
         } catch (e: any) {
             edits[k] = { running: false, message: `Edit failed: ${e.message}`, instruction };
@@ -232,14 +200,14 @@ export function startEdit(username: string, threadId: string, mediaId: string | 
 
 const importEsm = new Function('m', 'return import(m)') as (m: string) => Promise<any>;
 const MODEL = process.env.EDIT_MODEL || process.env.GOAL_MODEL || 'sonnet';
-const SYSTEM = `You edit meme images for an Instagram meme page, using only the tools given. You can't generate pictures: you erase text, draw text, crop and add caption bands.
+const SYSTEM = `You edit meme images for an Instagram meme page, using only the tools given. You can't generate pictures: you cover text with plain boxes, draw text, crop and add caption bands.
 Make a modified version of the meme: same template and premise, a different punchline, or what the user's instruction asks for. Match the original text style (font look, weight, size, colour, outline, position) so it looks like the meme always said this.
 How to work:
 1. view with grid=true and find each text block's pixel box (origin top-left, x right, y down). Note the style.
-2. Remove only the text you replace, with a box a little larger than the letters. Either rebuild the background with erase_text (mode "light" for white meme text with a dark outline, "dark" for dark text, "area" for a whole region), or cover it with a solid bar using fill (black, or white on a light image). Covering text with a bar is an accepted meme style; use it when erasing leaves smudges.
+2. Cover only the text you replace with one plain box (fill), a little larger than the letters: a black or white bar (an accepted meme style), or color "auto" to match the plain background around it. Never try to rebuild or smudge the picture behind text.
 3. draw_text the new text into the same box in a matching style. Put line breaks where the original had them.
-4. Watermark: if the original has a creator's watermark or handle (e.g. "@somepage", a page name or logo text in a corner or along an edge), replace it with our handle, given in the prompt: erase it, then draw our handle in the same spot at the same size, colour and opacity look. If there is no watermark, don't add one.
-5. view again and fix leftovers: smudges, ghost letters, misaligned or wrongly sized text. undo or reset if a step made it worse.
+4. Watermark: if the original has a creator's watermark or handle (e.g. "@somepage", a page name or logo text in a corner or along an edge), replace it with our handle, given in the prompt: cover it with a small fill box (color "auto" usually blends in), then draw our handle in the same spot at the same size and colour. If there is no watermark, don't add one.
+5. view again and fix leftovers: old letters peeking out of a box, misaligned or wrongly sized text. undo or reset if a step made it worse.
 6. When it looks clean and the joke lands, call save with the new text as the note (mention a replaced watermark). If the image can't be edited cleanly, call give_up with the reason.
 The joke: deadpan and specific, in the page's voice, never explaining itself or trying hard. No wordplay for its own sake, no setup-punchline spelled out. Keep text short like real memes.`;
 
@@ -259,9 +227,7 @@ async function runWithClaude(session: EditSession, ctx: EditContext): Promise<Ed
     const tools = [
         tool('view', 'Look at the current image; grid=true overlays labelled pixel gridlines.', { grid: z.boolean().optional() }, async (i: any) => show('current image', !!i.grid)),
         tool('view_original', 'Look at the unedited original.', { grid: z.boolean().optional() }, async (i: any) => show('original', !!i.grid, 'original')),
-        step('erase_text', 'Remove text inside box by rebuilding it from the surroundings. mode "light" (default): light letters plus their outline (classic white meme text); "dark": dark letters plus outline; "area": rebuild the whole box. grow: outline width in px to cover (default ~7% of box height).',
-            { box, mode: z.enum(['light', 'dark', 'area']).optional(), grow: z.number().min(0).max(40).optional() }, i => session.eraseText(i.box, i.mode, i.grow)),
-        step('fill', 'Paint box with a solid colour: a plain background, or a black/white bar over old text (an accepted meme style).', { box, color: z.string() }, i => session.fill(i.box, i.color)),
+        step('fill', 'Cover box with one plain colour: a black/white bar over old text (an accepted meme style), any colour, or "auto" for the colour around the box.', { box, color: z.string() }, i => session.fill(i.box, i.color)),
         step('draw_text', `Draw text fitted into box. Use "\\n" for line breaks. Fonts: ${FONTS.join(', ')}. Omit size to fit the box.`,
             {
                 text: z.string().min(1).max(300), box, font: z.enum(FONTS as [string, ...string[]]).optional(), weight: z.number().int().min(100).max(900).optional(),

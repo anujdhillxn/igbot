@@ -1,6 +1,7 @@
 import fs from 'fs';
 import path from 'path';
 import { randomUUID, createHash } from 'crypto';
+import { Fingerprint, fingerprint, sameMeme } from './fingerprint';
 
 // The local review queue, under media/review/<account>/ (or REVIEW_DIR):
 //   <item id>/thread.json + media     found pictures/reels, one each, optionally with a modified version;
@@ -8,13 +9,15 @@ import { randomUUID, createHash } from 'crypto';
 //   comments/<id>.json                comment drafts waiting for approval
 //   suggestions.json                  accounts to follow (followed only when the user clicks Follow)
 //   likes.json                        posts the likes run already liked
+// Posted and rejected items, approved and rejected comments, and handled suggestions stay,
+// so history() can show runs what the user approved.
 // Nothing here goes to MongoDB.
 
 export const root = path.resolve(process.env.REVIEW_DIR || './media/review');
 
-export type Status = 'pending' | 'publishing' | 'published' | 'rejected' | 'uncertain';
+export type Status = 'pending' | 'queued' | 'publishing' | 'published' | 'rejected' | 'uncertain';
 export type Variant = 'original' | 'modified';
-export interface Media { id: string; file: string; kind: 'image' | 'video'; hash: string; }
+export interface Media { id: string; file: string; kind: 'image' | 'video'; hash: string; fp?: Fingerprint; }
 // One found picture or reel (an "item"). Items from anywhere can be posted together
 // as one carousel; `post` ties the items published in the same post.
 export interface Thread {
@@ -23,6 +26,8 @@ export interface Thread {
     media: Media[];          // exactly one
     modified?: { media: Media[]; note: string }; // an edited version of it; posting uses whichever is chosen
     published?: Variant; post?: string;
+    draftCaption?: string;   // the suggested caption, kept when the user posted a different one
+    seen?: Fingerprint[];    // kept after rejection (the files are deleted), so it isn't saved again
     status: Status; version: number; createdAt: string; updatedAt: string; result?: string;
 }
 export type CommentOrigin = 'similar' | 'feed' | 'reply';
@@ -33,6 +38,7 @@ export interface Comment {
     context: string;          // what the post (or comment) is, so the reviewer can judge the reply
     replyTo?: { author: string; text: string };
     text: string;
+    draft?: string;           // the drafted text, kept when the user changed it before approving
     status: Status; version: number; createdAt: string; updatedAt: string; result?: string;
 }
 export type SuggestionStatus = 'pending' | 'followed' | 'dismissed';
@@ -86,6 +92,30 @@ export function create(username: string, caption: string, source: string, note: 
 export const hashOf = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex');
 // An item already holding these exact bytes (original or modified), so the same picture isn't saved twice.
 export const findByHash = (username: string, hash: string) => list(username).find(t => allMedia(t).some(m => m.hash === hash));
+// An item of this account (posted, waiting, being posted, or rejected) showing the
+// same meme, by fingerprint. Pictures saved before fingerprints existed get one now.
+export async function findSameMeme(username: string, fp: Fingerprint) {
+    for (const t of list(username)) {
+        let changed = false;
+        for (const m of allMedia(t)) {
+            if (m.fp || m.kind !== 'image') continue;
+            const file = path.join(threadDir(username, t.id), m.file);
+            if (!fs.existsSync(file)) continue;
+            m.fp = await fingerprint(fs.readFileSync(file)); changed = true;
+        }
+        if (changed) save(t);
+        if ([...allMedia(t).map(m => m.fp), ...(t.seen || [])].some(x => x && sameMeme(x, fp))) return t;
+    }
+    return undefined;
+}
+// Why a picture matching item t won't be saved again.
+export function alreadyHave(t: Thread) {
+    const day = t.updatedAt.slice(0, 10);
+    return t.status === 'published' ? `Already posted on @${t.username} (${day})`
+        : t.status === 'rejected' ? `Rejected before (${day})`
+        : t.status === 'pending' ? 'Already in the review queue'
+        : 'Already being posted (or waiting to be checked)';
+}
 export const variantMedia = (t: Thread, variant: Variant = 'original') => {
     if (variant === 'modified' && !t.modified) throw new Error('This post has no modified version');
     return variant === 'modified' ? t.modified!.media : t.media;
@@ -99,15 +129,15 @@ function prune(t: Thread, before: Media[]) {
 }
 const allMedia = (t: Thread) => [...t.media, ...(t.modified?.media || [])];
 
-export function writeMedia(t: Thread, bytes: Buffer, kind: Media['kind'], ext: string): Media {
+export function writeMedia(t: Thread, bytes: Buffer, kind: Media['kind'], ext: string, fp?: Fingerprint): Media {
     const id = randomUUID(), file = `${id}.${ext}`;
     fs.mkdirSync(threadDir(t.username, t.id), { recursive: true, mode: 0o700 });
     fs.writeFileSync(path.join(threadDir(t.username, t.id), file), bytes, { mode: 0o600 });
-    return { id, file, kind, hash: hashOf(bytes) };
+    return { id, file, kind, hash: hashOf(bytes), ...(fp ? { fp } : {}) };
 }
-export function addMedia(t: Thread, bytes: Buffer, kind: Media['kind'], ext: string) {
+export function addMedia(t: Thread, bytes: Buffer, kind: Media['kind'], ext: string, fp?: Fingerprint) {
     if (t.media.length) throw new Error('An item holds one picture or reel');
-    t.media.push(writeMedia(t, bytes, kind, ext));
+    t.media.push(writeMedia(t, bytes, kind, ext, fp));
     return save(touch(t));
 }
 // The modified version is the original with one slide replaced; making another replaces it.
@@ -133,10 +163,17 @@ export function preparePost(username: string, picks: unknown, caption: unknown) 
         return { item: t, variant, media, file: path.join(threadDir(username, t.id), media.file) };
     });
 }
+// Marks an item as going out in a post with this caption, keeping the suggested caption if it differs.
+export function setPosted(t: Thread, variant: Variant, post: string, caption: string) {
+    if (t.draftCaption === undefined && t.caption !== caption) t.draftCaption = t.caption;
+    return Object.assign(t, { published: variant, post, caption });
+}
 export function reject(username: string, id: string, version: unknown) {
     const t = get(username, id);
     checkPending(t, version, 'rejected');
     const before = allMedia(t);
+    const seen = allMedia(t).map(m => m.fp).filter((x): x is Fingerprint => !!x);
+    if (seen.length) t.seen = seen;
     t.status = 'rejected'; t.media = []; delete t.modified;
     prune(t, before);
     return save(touch(t));
@@ -166,6 +203,7 @@ export function createComment(username: string, d: Pick<Comment, 'target' | 'ori
 export function editComment(username: string, id: string, version: unknown, text: unknown) {
     const c = getComment(username, id);
     checkPending(c, version);
+    if (c.draft === undefined && text !== c.text) c.draft = c.text;
     c.text = checkCommentText(text);
     return saveComment(touch(c));
 }
@@ -178,6 +216,9 @@ export function rejectComment(username: string, id: string, version: unknown) {
 
 // ---- shared publish bookkeeping ----
 
+// Approved and waiting in the account's job queue; back to pending if taken out before it starts.
+export function markQueued<T extends Thread | Comment>(x: T) { x.status = 'queued'; delete x.result; return touch(x); }
+export function unqueue<T extends Thread | Comment>(x: T, why = 'Taken out of the queue before it was posted.') { x.status = 'pending'; x.result = why; return touch(x); }
 export function markPublishing<T extends Thread | Comment>(x: T) { x.status = 'publishing'; return touch(x); }
 // After a publish attempt: done → published; never started → back to pending; anything else → uncertain.
 export function finishPublishing<T extends Thread | Comment>(x: T, outcome: { status: string; steps?: string[]; message: string } | Error) {
@@ -197,9 +238,13 @@ export function resolve<T extends Thread | Comment>(x: T, version: unknown, post
 export function recoverPublishing() {
     if (!fs.existsSync(root)) return;
     const note = 'Server restarted during publishing. Check Instagram before retrying.';
+    const queuedNote = 'Server restarted before this was posted; it is back in review.';
     for (const dir of fs.readdirSync(root, { withFileTypes: true }).filter(x => x.isDirectory())) {
         for (const t of list(dir.name)) if (t.status === 'publishing') { t.status = 'uncertain'; t.result = note; save(t); }
         for (const c of listComments(dir.name)) if (c.status === 'publishing') { c.status = 'uncertain'; c.result = note; saveComment(c); }
+        // The queue is in memory: what was waiting never started.
+        for (const t of list(dir.name)) if (t.status === 'queued') save(unqueue(t, queuedNote));
+        for (const c of listComments(dir.name)) if (c.status === 'queued') saveComment(unqueue(c, queuedNote));
     }
 }
 
@@ -236,3 +281,33 @@ export function addLike(username: string, url: string) {
     write(path.join(accountDir(username), 'likes.json'), all);
 }
 export const likesSince = (username: string, ms: number) => likes(username).filter(l => Date.now() - Date.parse(l.likedAt) < ms).length;
+
+// ---- what the user approved ----
+
+// The user's earlier decisions for one account, newest first, so runs can follow its taste.
+// Built from the queue itself: approved means posted, queued, being posted or waiting to be checked.
+const approved = (s: Status) => s === 'published' || s === 'queued' || s === 'publishing' || s === 'uncertain';
+const clip = (x: string | undefined, n = 200) => x && x.length > n ? x.slice(0, n) + '…' : x;
+const newest = <T extends { updatedAt: string }>(a: T, b: T) => b.updatedAt.localeCompare(a.updatedAt);
+export function history(username: string, n = 15) {
+    const items = list(username).sort(newest), posts = new Map<string, any>();
+    for (const t of items.filter(t => approved(t.status) && t.published)) {
+        const key = t.post || t.id;
+        if (posts.has(key)) { posts.get(key).items++; continue; }
+        posts.set(key, {
+            caption: t.caption, ...(t.draftCaption !== undefined ? { suggested: t.draftCaption } : {}),
+            about: clip(t.note), ...(t.published === 'modified' ? { modified: clip(t.modified?.note) } : {}), items: 1,
+        });
+    }
+    const comments = listComments(username).sort(newest), handled = suggestions(username).filter(x => x.status !== 'pending')
+        .sort((a, b) => (b.handledAt || '').localeCompare(a.handledAt || ''));
+    const follow = (status: SuggestionStatus) => handled.filter(x => x.status === status).slice(0, n).map(x => ({ username: x.username, reason: clip(x.reason) }));
+    return {
+        posted: [...posts.values()].slice(0, n),
+        rejectedItems: items.filter(t => t.status === 'rejected').slice(0, n).map(t => ({ about: clip(t.note), caption: t.caption })),
+        approvedComments: comments.filter(c => approved(c.status)).slice(0, n)
+            .map(c => ({ text: c.text, ...(c.draft !== undefined ? { suggested: c.draft } : {}), on: clip(c.context) })),
+        rejectedComments: comments.filter(c => c.status === 'rejected').slice(0, n).map(c => ({ text: c.text, on: clip(c.context) })),
+        followed: follow('followed'), dismissed: follow('dismissed'),
+    };
+}
