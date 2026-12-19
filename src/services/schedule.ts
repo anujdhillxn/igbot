@@ -10,7 +10,7 @@ import { busyReason, LIKES_PER_DAY, startRun } from "./review/tasks";
 
 export const WAIT_MS = 30 * 60 * 1000;
 // Skip a run while this much is still waiting for review.
-export const LIMITS = { content: 6, comments: 10 };
+export const LIMITS = { content: 20, comments: 10 };
 
 const fired = new Set<string>();
 let waiting: { username: string; task: Task; until: number }[] = [];
@@ -18,7 +18,7 @@ let waiting: { username: string; task: Task; until: number }[] = [];
 // Why a due run shouldn't happen at all ("" = go ahead). Busy accounts are handled by waiting.
 function skipReason(username: string, task: Task) {
     if (task === "content" && store.list(username).filter((t) => t.status === "pending").length >= LIMITS.content)
-        return `${LIMITS.content}+ posts already waiting for review`;
+        return `${LIMITS.content}+ pictures already waiting for review`;
     if (task === "comments" && store.listComments(username).filter((c) => c.status === "pending").length >= LIMITS.comments)
         return `${LIMITS.comments}+ comments already waiting for review`;
     if (task === "likes" && store.likesSince(username, 86400000) >= LIKES_PER_DAY) return "daily like limit reached";

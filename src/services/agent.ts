@@ -42,8 +42,9 @@ export const startAgent = async (
         // Playwright's bundled Chromium has no H.264/AAC, so reels won't play.
         channel: process.env.BROWSER_CHANNEL || "chrome",
         headless,
+        // No --disable-gpu: Instagram's post creator needs WebGL after the crop
+        // step ("Something went wrong" otherwise). Headless falls back to SwiftShader.
         args: [
-            "--disable-gpu",
             "--disable-dev-shm-usage",
             "--disable-setuid-sandbox",
             "--no-first-run",

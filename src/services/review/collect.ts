@@ -13,11 +13,17 @@ export function postUrl(raw: string) {
     if (!/(^|\.)instagram\.com$/.test(url.hostname) || !/^\/(?:[^/]+\/)?(?:p|reel|reels)\/[\w-]+\/?$/.test(url.pathname)) throw new Error('Open an individual Instagram post or reel first');
     return url.origin + url.pathname;
 }
-export async function capture(page: Page, username: string, caption: string, note: string, threadId?: string) {
+// Saves the picture or reel showing in the open post as a new review item. For a
+// carousel, each slide is its own item (save, next slide, save again).
+export async function capture(page: Page, username: string, caption: string, note: string) {
     if (caption.length > 2200) throw new Error('Caption is too long');
     const source = postUrl(page.url());
-    const t = threadId ? store.get(username, threadId) : store.create(username, caption, source, note);
-    if (t.status !== 'pending' || t.source !== source) throw new Error('Append only slides from the same source to a pending thread');
+    const keep = (bytes: Buffer, kind: store.Media['kind'], ext: string) => {
+        const existing = store.findByHash(username, store.hashOf(bytes));
+        if (existing) return { ...existing, alreadySaved: true };
+        const slide = store.list(username).filter(x => x.source === source).length + 1;
+        return store.addMedia(store.create(username, caption, source, note, slide), bytes, kind, ext);
+    };
     const candidate = await page.evaluate(() => {
         const dialogs = Array.from(document.querySelectorAll('[role=dialog]'));
         const scope = dialogs[dialogs.length - 1] || document.querySelector('article') || document.querySelector('main');
@@ -44,7 +50,7 @@ export async function capture(page: Page, username: string, caption: string, not
             if (!file) throw new Error('No MP4 video was downloaded');
             const bytes=fs.readFileSync(path.join(dir,file));
             if(bytes.length>80*1024*1024)throw new Error('Reel exceeds 80 MB');
-            return store.addMedia(t,bytes,'video','mp4');
+            return keep(bytes,'video','mp4');
         } catch { throw new Error('Could not download this streamed reel. Try another post or check yt-dlp installation.'); }
         finally {fs.rmSync(dir,{recursive:true,force:true});}
     }
@@ -57,9 +63,9 @@ export async function capture(page: Page, username: string, caption: string, not
     if (bytes.length > 80 * 1024 * 1024) throw new Error('Media exceeds 80 MB limit');
     if (candidate.video) {
         if (!type.startsWith('video/mp4')) throw new Error('Only MP4 reels are supported');
-        return store.addMedia(t, bytes, 'video', 'mp4');
+        return keep(bytes, 'video', 'mp4');
     }
     if (!type.startsWith('image/')) throw new Error('Expected image media');
     const image = await sharp(bytes).rotate().jpeg({ quality: 95 }).toBuffer();
-    return store.addMedia(t, image, 'image', 'jpg');
+    return keep(image, 'image', 'jpg');
 }

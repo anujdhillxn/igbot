@@ -199,7 +199,7 @@ export const edits: Record<string, { running: boolean; message: string; instruct
 const key = (username: string, threadId: string) => `${username}/${threadId}`;
 export const editsFor = (username: string) => Object.fromEntries(Object.entries(edits).filter(([k]) => k.startsWith(username + '/')).map(([k, v]) => [k.split('/')[1], v]));
 
-export interface EditContext { instruction: string; persona: string; note: string; caption: string }
+export interface EditContext { account: string; instruction: string; persona: string; note: string; caption: string }
 export type EditResult = { saved: true; note: string } | { saved: false; message: string };
 
 // Starts Claude on the thread's image in the background. The result becomes the
@@ -217,7 +217,7 @@ export function startEdit(username: string, threadId: string, mediaId: string | 
         try {
             const session = await EditSession.open(path.join(store.threadDir(username, threadId), media.file));
             const persona = (await settings.getSettings(username)).persona;
-            const result = await claude.run(session, { instruction, persona, note: t.note, caption: t.caption });
+            const result = await claude.run(session, { account: username, instruction, persona, note: t.note, caption: t.caption });
             if (!result.saved) throw new Error(result.message);
             const fresh = store.get(username, threadId);
             if (!fresh.media.some(m => m.id === media.id)) throw new Error('That image was removed while Claude was editing');
@@ -236,10 +236,11 @@ const SYSTEM = `You edit meme images for an Instagram meme page, using only the 
 Make a modified version of the meme: same template and premise, a different punchline, or what the user's instruction asks for. Match the original text style (font look, weight, size, colour, outline, position) so it looks like the meme always said this.
 How to work:
 1. view with grid=true and find each text block's pixel box (origin top-left, x right, y down). Note the style.
-2. Remove only the text you replace, with a box a little larger than the letters. Either rebuild the background with erase_text (mode "light" for white meme text with a dark outline, "dark" for dark text, "area" for a whole region), or cover it with a solid bar using fill (black, or white on a light image). Covering text with a bar is an accepted meme style; use it when erasing leaves smudges. Leave the original creator's watermark or credit alone.
+2. Remove only the text you replace, with a box a little larger than the letters. Either rebuild the background with erase_text (mode "light" for white meme text with a dark outline, "dark" for dark text, "area" for a whole region), or cover it with a solid bar using fill (black, or white on a light image). Covering text with a bar is an accepted meme style; use it when erasing leaves smudges.
 3. draw_text the new text into the same box in a matching style. Put line breaks where the original had them.
-4. view again and fix leftovers: smudges, ghost letters, misaligned or wrongly sized text. undo or reset if a step made it worse.
-5. When it looks clean and the joke lands, call save with the new text as the note. If the image can't be edited cleanly, call give_up with the reason.
+4. Watermark: if the original has a creator's watermark or handle (e.g. "@somepage", a page name or logo text in a corner or along an edge), replace it with our handle, given in the prompt: erase it, then draw our handle in the same spot at the same size, colour and opacity look. If there is no watermark, don't add one.
+5. view again and fix leftovers: smudges, ghost letters, misaligned or wrongly sized text. undo or reset if a step made it worse.
+6. When it looks clean and the joke lands, call save with the new text as the note (mention a replaced watermark). If the image can't be edited cleanly, call give_up with the reason.
 The joke: casual and specific, in the page's voice, not cringe, never explaining itself. Keep text short like real memes.`;
 
 async function runWithClaude(session: EditSession, ctx: EditContext): Promise<EditResult> {
@@ -278,7 +279,7 @@ async function runWithClaude(session: EditSession, ctx: EditContext): Promise<Ed
         tool('give_up', "Stop without saving, saying why it can't be edited well.", { reason: z.string().min(1).max(300) },
             async (i: any) => { result = { saved: false, message: i.reason }; return { content: [{ type: 'text', text: 'Recorded. Stop now.' }] }; }),
     ];
-    const prompt = `Make a modified version of this meme.\nInstruction: ${ctx.instruction.trim() || 'none; pick a different punchline yourself.'}\n` +
+    const prompt = `Make a modified version of this meme.\nOur handle (for the watermark): @${ctx.account}\nInstruction: ${ctx.instruction.trim() || 'none; pick a different punchline yourself.'}\n` +
         `Page persona: ${ctx.persona || '(none)'}\nAbout the post: ${ctx.note || '-'}\nIts draft caption: ${ctx.caption || '-'}\nStart with view (grid=true).`;
     const run = query({
         prompt,

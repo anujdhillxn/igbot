@@ -95,16 +95,17 @@ const PLANS: Record<Task, (ctx: Ctx) => Plan> = {
         return {
             turns: 65,
             rules: 'This is a read-only Instagram session: do not post, like, follow, comment or message. Only save local drafts through the tools.',
-            goal: `Find 2 worthwhile meme/reel posts that @${ctx.username} could repost, and save each to the review queue with save_thread. ` +
+            goal: `Find about 4-6 worthwhile memes (pictures or reels) that @${ctx.username} could repost, and save each to the review queue with save_thread. ` +
+                `Each saved picture is its own item; the user later picks several, from any posts, to publish together as one carousel. ` +
                 `Look at this account's profile and several posts first, then find content through its following list, credited creators or Explore. ` +
-                `Open each post and look at it before saving; save every carousel slide (next_slide, up to 10). ` +
+                `Open each post and look at it before saving. In a carousel, save only the slides worth reposting (next_slide between them). ` +
                 `For at most one still image where a modified version would be better (same template and premise, a different punchline), call request_edit with your idea; a separate editor makes it. ` +
                 `Suggest a caption for each (an empty caption is fine). ${CAPTIONS}\nAlready in the queue (avoid repeats): ${JSON.stringify(recent)}`,
             tools: [
                 readPage(ctx),
-                safe(ctx, 'save_thread', 'Save the visible image or reel of the open post to the review queue. For a carousel, call again with the returned threadId after next_slide. Does not publish.',
-                    { caption: z.string().max(2200), note: z.string().max(1000), threadId: z.string().optional() },
-                    async i => capture(ctx.page, ctx.username, i.caption, i.note, i.threadId)),
+                safe(ctx, 'save_thread', 'Save the visible image or reel of the open post to the review queue as one item (returns its id as threadId). For more carousel slides, next_slide and call again. Does not publish.',
+                    { caption: z.string().max(2200), note: z.string().max(1000) },
+                    async i => capture(ctx.page, ctx.username, i.caption, i.note)),
                 safe(ctx, 'next_slide', 'Advance one slide within the open post carousel.', {}, async () => {
                     const scope = ctx.page.locator('[role=dialog]').last();
                     const article = await scope.count() ? scope : ctx.page.locator('article').first();
@@ -112,7 +113,7 @@ const PLANS: Record<Task, (ctx: Ctx) => Plan> = {
                     if (!await next.count()) throw new Error('No carousel next button');
                     await next.click(); await ctx.page.waitForTimeout(1000); return 'Advanced; observe before saving';
                 }),
-                safe(ctx, 'request_edit', "Ask the image editor (Claude, working separately) to make a modified version of a saved thread's image: same template, a different punchline. Give the idea; it runs in the background.",
+                safe(ctx, 'request_edit', "Ask the image editor (Claude, working separately) to make a modified version of a saved item's image: same template, a different punchline. Give the idea; it runs in the background.",
                     { threadId: z.string(), idea: z.string().min(5).max(500) },
                     async i => { startEdit(ctx.username, i.threadId, undefined, i.idea); return 'Editing started; carry on.'; }),
             ],

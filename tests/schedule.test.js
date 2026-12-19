@@ -44,7 +44,7 @@ const tasks = require('../dist/services/review/tasks');
   for (let i = 0; i < LIMITS.content; i++) store.save(store.create(u, '', 'https://www.instagram.com/p/x/', ''));
   for (let i = 0; i < tasks.LIKES_PER_DAY; i++) store.addLike(u, `https://www.instagram.com/p/like${i}/`);
   log = await tick(agents, schedules, at(10, 0, 3), run);
-  assert(log.some(l => /content \(6\+ posts already waiting/.test(l)) && log.some(l => /likes \(daily like limit/.test(l)));
+  assert(log.some(l => /content \(20\+ pictures already waiting/.test(l)) && log.some(l => /likes \(daily like limit/.test(l)));
   assert.deepEqual(started, ['content', 'likes']);
   console.log('PASS: cron matching, per-task schedules, waiting for a busy account, give-up, queue and like limits.');
   fs.rmSync(process.env.REVIEW_DIR, { recursive: true, force: true });

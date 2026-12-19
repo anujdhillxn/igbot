@@ -21,6 +21,12 @@ const { chromium } = require('playwright');
   let lastGoal, finish;
   goal.runGoal = async (...args) => { lastGoal = args[2]; return new Promise(resolve => { finish = resolve; }); };
   const settle = () => new Promise(r => setImmediate(r));
+  // Stub Instagram follows.
+  const followCalls = [], followResult = { value: 'followed' };
+  require('../dist/services/review/follow').instagram.follow = async (_page, target) => {
+    followCalls.push(target); await new Promise(r => setTimeout(r, 100));
+    if (followResult.value instanceof Error) throw followResult.value; return followResult.value;
+  };
   // Stub Claude: it adds a black caption band with the instruction as the joke.
   const editor = require('../dist/services/review/editor');
   const editCalls = [];
@@ -65,18 +71,13 @@ const { chromium } = require('playwright');
     assert.equal((await fetch(base + '/review/nosuchaccount')).status, 404);
     assert.equal((await api('')).data.schedule.content, '0 10,19 * * *');
 
-    // Threads: edit, remove slides, modified version, approve the chosen version.
+    // Items: one picture each; the same bytes are found again by hash.
     const jpg = await sharp({ create: { width: 500, height: 400, channels: 3, background: '#6688aa' } }).jpeg().toBuffer();
     const jpg2 = await sharp(jpg).modulate({ brightness: 0.5 }).toBuffer();
-    let t = store.create('testaccount', 'old caption', 'https://www.instagram.com/p/test/', 'fixture');
-    t = store.addMedia(t, jpg, 'image', 'jpg'); t = store.addMedia(t, jpg2, 'image', 'jpg');
-    const dropped = t.media[1];
-    r = await api(`/threads/${t.id}`, 'PATCH', { version: t.version, caption: 'huh', mediaIds: [t.media[0].id] });
-    assert.equal(r.status, 200); assert.equal(r.data.media.length, 1); assert(!exists(t, dropped));
-    assert.equal((await api(`/threads/${t.id}`, 'PATCH', { version: t.version, caption: 'stale', mediaIds: [t.media[0].id] })).status, 400);
-    t = r.data;
-    assert.equal((await api(`/threads/${t.id}`, 'PATCH', { version: t.version, caption: '', mediaIds: [] })).status, 400);
-    assert.equal((await api(`/threads/${t.id}`, 'PATCH', { version: t.version, caption: '', mediaIds: [t.media[0].id], variant: 'modified' })).status, 400);
+    const item = (bytes, source = 'https://www.instagram.com/p/test/', caption = '', slide) => store.addMedia(store.create('testaccount', caption, source, 'fixture', slide), bytes, 'image', 'jpg');
+    let t = item(jpg, undefined, 'old caption');
+    assert.throws(() => store.addMedia(t, jpg2, 'image', 'jpg'), /one picture or reel/);
+    assert.equal(store.findByHash('testaccount', store.hashOf(jpg)).id, t.id); assert.equal(store.findByHash('testaccount', store.hashOf(jpg2)), undefined);
 
     // Claude edits run in the background; the result becomes the modified version.
     const waitEdit = async (id) => { for (let i = 0; i < 100 && editor.editsFor('testaccount')[id]?.running; i++) await new Promise(r => setTimeout(r, 50)); return editor.editsFor('testaccount')[id]; };
@@ -84,7 +85,7 @@ const { chromium } = require('playwright');
     assert.equal(r.status, 202); assert(r.data.running);
     assert.equal((await api(`/threads/${t.id}/edit`, 'POST', {})).status, 400, 'one edit at a time');
     assert.equal(await waitEdit(t.id), undefined, 'finished edits are cleared');
-    assert.equal(editCalls.at(-1).instruction, 'different joke'); assert.equal(editCalls.at(-1).persona, 'casual cat memes');
+    assert.equal(editCalls.at(-1).instruction, 'different joke'); assert.equal(editCalls.at(-1).persona, 'casual cat memes'); assert.equal(editCalls.at(-1).account, 'testaccount');
     t = store.get('testaccount', t.id);
     assert.equal(t.modified.media.length, 1); assert.notEqual(t.modified.media[0].hash, t.media[0].hash);
     assert.equal(t.modified.note, 'Modified: different joke');
@@ -100,13 +101,42 @@ const { chromium } = require('playwright');
     assert.equal((await api(`/threads/${t.id}/edit`, 'POST', { instruction: 'x'.repeat(501) })).status, 400);
     assert.equal((await api(`/threads/${t.id}/edit`, 'POST', { mediaId: 'nope' })).status, 400);
 
-    r = await api(`/threads/${t.id}/approve`, 'POST', { version: t.version, caption: '', mediaIds: [t.modified.media[0].id], variant: 'modified' });
-    assert.equal(r.status, 202); assert.equal(store.get('testaccount', t.id).status, 'publishing');
-    assert(lastGoal.includes(t.modified.media[0].file) && !lastGoal.includes(t.media[0].file), 'publishes only the modified file');
-    assert(lastGoal.includes('caption, including empty text if empty: ""'));
-    assert.equal((await api(`/threads/${t.id}/approve`, 'POST', { version: t.version + 1, caption: '', mediaIds: [t.media[0].id] })).status, 400);
+    // Posts: items from different posts go out together, in the chosen order and versions.
+    const slide2 = item(jpg2, 'https://www.instagram.com/p/elsewhere/', 'from elsewhere', 2);
+    const post = (items, caption = '') => api('/posts', 'POST', { items, caption });
+    for (const bad of [[], 'x', Array(11).fill({ id: t.id, version: t.version }), [{ id: t.id, version: t.version }, { id: t.id, version: t.version }]])
+      assert.equal((await post(bad)).status, 400, JSON.stringify(bad).slice(0, 60));
+    assert.equal((await post([{ id: t.id, version: t.version - 1 }])).status, 400, 'stale version');
+    assert.equal((await post([{ id: slide2.id, version: slide2.version, variant: 'modified' }])).status, 400, 'no modified version');
+    assert.equal((await post([{ id: '00000000-0000-0000-0000-000000000000', version: 1 }])).status, 404);
+    assert.equal((await post([{ id: t.id, version: t.version }], 'x'.repeat(2201))).status, 400);
+    r = await post([{ id: slide2.id, version: slide2.version }, { id: t.id, version: t.version, variant: 'modified' }], 'dump #1');
+    assert.equal(r.status, 202); assert.equal(r.data.length, 2);
+    assert.equal(store.get('testaccount', t.id).status, 'publishing'); assert.equal(store.get('testaccount', slide2.id).status, 'publishing');
+    const files = JSON.parse(lastGoal.match(/exact order: (\[[^\]]*\])/)[1]).map(f => path.basename(f));
+    assert.deepEqual(files, [slide2.media[0].file, t.modified.media[0].file], 'both files, in order, modified version of the second');
+    assert(lastGoal.includes('carousel post of 2 items') && lastGoal.includes('ONE carousel') && lastGoal.includes('"dump #1"'));
+    assert.equal((await post([{ id: t.id, version: store.get('testaccount', t.id).version }])).status, 400, 'already publishing');
     finish({ status: 'done', message: 'Confirmed', steps: ['x'] }); await settle();
-    assert.equal(store.get('testaccount', t.id).status, 'published'); assert.equal(store.get('testaccount', t.id).published, 'modified');
+    for (const [id, v] of [[t.id, 'modified'], [slide2.id, 'original']]) {
+      const x = store.get('testaccount', id); assert.equal(x.status, 'published'); assert.equal(x.published, v); assert.equal(x.caption, 'dump #1');
+    }
+    assert.equal(store.get('testaccount', t.id).post, store.get('testaccount', slide2.id).post);
+
+    // A single item; an uncertain post resolves all its items together.
+    const solo = item(await sharp(jpg).modulate({ brightness: 0.8 }).toBuffer());
+    await post([{ id: solo.id, version: solo.version }]); assert(lastGoal.includes('single-picture post') && !lastGoal.includes('ONE carousel'));
+    finish({ status: 'failed', message: 'never started', steps: [] }); await settle();
+    assert.equal(store.get('testaccount', solo.id).status, 'pending', 'never started → back to pending');
+    const a = item(await sharp(jpg).modulate({ brightness: 0.7 }).toBuffer()), b = item(await sharp(jpg).modulate({ brightness: 0.6 }).toBuffer());
+    await post([{ id: a.id, version: a.version }, { id: b.id, version: b.version }]);
+    finish({ status: 'failed', message: 'unclear', steps: ['click'] }); await settle();
+    let ua = store.get('testaccount', a.id); assert.equal(ua.status, 'uncertain'); assert.equal(store.get('testaccount', b.id).status, 'uncertain');
+    assert.equal((await api(`/threads/${a.id}/resolve`, 'POST', { version: ua.version - 1, posted: true })).status, 400);
+    assert.equal(store.get('testaccount', b.id).status, 'uncertain', 'a refused resolve changes nothing');
+    assert.equal((await api(`/threads/${a.id}/resolve`, 'POST', { version: ua.version, posted: false })).data.status, 'pending');
+    assert.equal(store.get('testaccount', b.id).status, 'pending', 'its sibling is resolved too');
+    for (const x of [solo, a, b]) store.reject('testaccount', x.id, store.get('testaccount', x.id).version);
 
     const other = store.addMedia(store.create('testaccount', '', 'https://www.instagram.com/p/other/', ''), jpg, 'image', 'jpg');
     const otherFile = other.media[0];
@@ -134,6 +164,29 @@ const { chromium } = require('playwright');
     u = store.getComment('testaccount', c.id); assert.equal(u.status, 'uncertain');
     assert.equal((await api(`/comments/${u.id}/resolve`, 'POST', { version: u.version, posted: false })).data.status, 'pending');
 
+    // Follow suggestions: follow, dismiss, failure, never re-suggested once handled.
+    const sug = (u) => store.suggest('testaccount', { username: u, reason: 'similar memes', evidence: ['https://www.instagram.com/p/x/'], checkedAt: new Date().toISOString() });
+    sug('catpage'); sug('dogpage'); sug('privatepage'); sug('uipage');
+    assert.equal(store.suggestions('testaccount')[0].status, 'pending');
+    followResult.value = new Error("Couldn't find a Follow button on @catpage's profile");
+    r = await api('/suggestions/catpage/follow', 'POST'); assert.equal(r.status, 400); assert.match(r.data.message, /Follow button/);
+    assert.equal(store.getSuggestion('testaccount', 'catpage').status, 'pending'); assert.match(store.getSuggestion('testaccount', 'catpage').result, /Follow button/);
+    assert.equal(app.locals.agents.testaccount.status, 'IDLE', 'the account is freed after a failed follow');
+    followResult.value = 'followed';
+    r = await api('/suggestions/catpage/follow', 'POST'); assert.equal(r.status, 200); assert.equal(r.data.status, 'followed'); assert.equal(r.data.result, undefined);
+    assert.deepEqual(followCalls, ['catpage', 'catpage']);
+    assert.equal((await api('/suggestions/catpage/follow', 'POST')).status, 400, 'already followed');
+    followResult.value = 'requested';
+    assert.equal((await api('/suggestions/privatepage/follow', 'POST')).data.result, 'Follow requested (private account).');
+    followResult.value = 'followed';
+    assert.equal((await api('/suggestions/dogpage/dismiss', 'POST')).data.status, 'dismissed');
+    assert.equal((await api('/suggestions/dogpage/follow', 'POST')).status, 400);
+    assert.equal((await api('/suggestions/nobody/follow', 'POST')).status, 404);
+    assert.throws(() => sug('dogpage'), /already dismissed/); assert.throws(() => sug('catpage'), /already followed/);
+    app.locals.agents.testaccount.status = 'BUSY';
+    assert.equal((await api('/suggestions/uipage/follow', 'POST')).status, 400, 'needs an idle account');
+    app.locals.agents.testaccount.status = 'IDLE';
+
     // Editing tools.
     {
       const pixel = async (sess, x, y) => { const { data, info } = await sharp(await sess.jpeg()).raw().toBuffer({ resolveWithObject: true }); const i = (y * info.width + x) * info.channels; return [data[i], data[i + 1], data[i + 2]]; };
@@ -159,7 +212,9 @@ const { chromium } = require('playwright');
     }
 
     // Monitor UI.
-    const pending = store.addMedia(store.create('testaccount', 'draft', 'https://www.instagram.com/p/another/', ''), jpg, 'image', 'jpg');
+    const p1 = item(await sharp(jpg).modulate({ brightness: 0.4 }).toBuffer(), 'https://www.instagram.com/p/another/', 'draft', 1);
+    const p2 = item(await sharp(jpg).modulate({ brightness: 0.3 }).toBuffer(), 'https://www.instagram.com/p/another/', 'slide two', 2);
+    const p3 = item(await sharp(jpg).modulate({ brightness: 0.2 }).toBuffer(), 'https://www.instagram.com/p/third/', 'other one', 1);
     browser = await chromium.launch({ headless: true });
     const page = await browser.newPage({ viewport: { width: 1280, height: 900 } }); const errors = []; page.on('pageerror', e => errors.push(e.message));
     page.on('dialog', d => d.accept());
@@ -167,8 +222,9 @@ const { chromium } = require('playwright');
     const btn = (name) => page.getByRole('button', { name, exact: true });
     const tab = (name) => page.getByRole('tab', { name: new RegExp('^' + name) });
 
-    // Start/stop: runs are disabled until the account is running.
-    await btn('Start').waitFor(); assert(await btn('Find posts').isDisabled());
+    // Start/stop: only Start while stopped; the runs and Stop once running.
+    await btn('Start').waitFor(); await page.locator('#runs').waitFor({ state: 'hidden' });
+    assert(!(await btn('Stop').isVisible()) && !(await btn('Find posts').isVisible()));
     assert.equal(await page.getByRole('button', { name: /^Start/ }).count(), 1, 'one Start button');
     assert.equal(await page.locator('#review-message').textContent(), '', 'no start hint under the run buttons');
     agentState.failNext = true; await btn('Start').click();
@@ -178,10 +234,11 @@ const { chromium } = require('playwright');
     await btn('Starting…').first().waitFor(); await btn('Stop').waitFor();
     assert.deepEqual(agentCalls[1], ['start', { username: 'testaccount', headless: true }]);
     await page.waitForFunction(() => !document.querySelector('[data-run="content"]').disabled);
+    assert(await btn('Find posts').isVisible() && !(await btn('Start').isVisible()) && !(await page.getByLabel('headless').isVisible()));
     await page.locator('#info', { hasText: 'idle' }).waitFor();
     await page.locator('#agent-message:not(.error)', { hasText: 'Agent started.' }).waitFor();
     await btn('Stop').click(); await btn('Start').waitFor();
-    assert.equal(agentCalls[2][0], 'stop'); assert(await btn('Find posts').isDisabled());
+    assert.equal(agentCalls[2][0], 'stop'); await page.locator('#runs').waitFor({ state: 'hidden' });
 
     // Settings tab: persona and schedule.
     assert(!(await page.getByLabel('Persona', { exact: true }).isVisible()), 'settings are tucked away');
@@ -194,18 +251,38 @@ const { chromium } = require('playwright');
     await page.locator('#schedule-status', { hasText: 'Saved' }).waitFor(); assert.equal(docs.testaccount.schedule.comments, '15 20 * * *');
     await page.getByLabel('Draft comments', { exact: true }).fill('nonsense'); await btn('Save schedule').click();
     await page.locator('#schedule-status', { hasText: 'comments:' }).waitFor(); assert.equal(docs.testaccount.schedule.comments, '15 20 * * *');
-    await btn('Like posts · 0/40').waitFor();
+    await page.waitForFunction(() => document.querySelector('[data-run="likes"]').textContent === 'Like posts · 0/40');
 
     // Posts tab: one list at a time, with pending counts.
     await tab('Posts').click();
     assert(!(await page.locator('#comments').isVisible()));
-    assert.equal(await page.locator('#count-posts').textContent(), '1'); assert.equal(await page.locator('#count-comments').textContent(), '1');
-    await page.getByText('Make a modified version').click(); await page.getByLabel('What to change').fill('new punchline'); await btn('Ask Claude to edit').click();
-    await page.getByText('Claude is editing the image', { exact: false }).waitFor();
-    await btn('Approve & publish modified').waitFor({ timeout: 15000 });
-    assert.equal(editCalls.at(-1).instruction, 'new punchline');
-    await btn('Show original').click(); await btn('Approve & publish original').waitFor();
-    assert(store.get('testaccount', pending.id).modified);
+    assert.equal(await page.locator('#count-posts').textContent(), '3'); assert.equal(await page.locator('#count-comments').textContent(), '1');
+    const cardOf = (caption) => page.locator('#threads .card', { hasText: 'Suggested caption: ' + caption });
+    const c1 = cardOf('draft');
+    await c1.getByText('Make a modified version').click(); await c1.getByLabel('What to change').fill('new punchline'); await c1.getByRole('button', { name: 'Ask Claude to edit' }).click();
+    await c1.getByText('Claude is editing the image', { exact: false }).waitFor();
+    await c1.getByRole('button', { name: 'Show original' }).waitFor({ timeout: 15000 });
+    assert.equal(editCalls.at(-1).instruction, 'new punchline'); assert(store.get('testaccount', p1.id).modified);
+    await c1.getByText('slide 1 (2 saved from this post)').waitFor();
+
+    // Putting a post together: add both slides, add another post's picture, take one out, reorder, post.
+    assert(!(await page.locator('#compose').isVisible()));
+    await c1.getByRole('button', { name: 'Add all 2 from this post' }).click();
+    await page.locator('#compose', { hasText: 'carousel · 2' }).waitFor();
+    assert.equal(await page.getByLabel('Post caption').inputValue(), 'draft', 'caption starts from the first item');
+    await cardOf('other one').getByRole('button', { name: 'Add to post' }).click();
+    await page.locator('#compose', { hasText: 'carousel · 3' }).waitFor();
+    await page.getByRole('button', { name: 'Take item 2 out' }).click();
+    await page.getByRole('button', { name: 'Move item 2 left' }).click();
+    assert.equal(await cardOf('slide two').getByRole('button', { name: 'Add to post' }).count(), 1, 'taken out');
+    await page.getByLabel('Post caption').fill('ui dump');
+    await btn('Post these 2 together').click();
+    await page.locator('#compose').waitFor({ state: 'hidden' });
+    const uiFiles = JSON.parse(lastGoal.match(/exact order: (\[[^\]]*\])/)[1]).map(f => path.basename(f));
+    assert.deepEqual(uiFiles, [p3.media[0].file, store.get('testaccount', p1.id).modified.media[0].file], 'order and modified version kept');
+    assert(lastGoal.includes('"ui dump"'));
+    finish({ status: 'done', message: 'Confirmed', steps: ['x'] }); await settle();
+    await page.locator('#count-posts', { hasText: '1' }).waitFor();
 
     // Comments tab.
     await tab('Comments').click();
@@ -215,12 +292,22 @@ const { chromium } = require('playwright');
     await btn('Approve & post').waitFor();
     await page.locator('#panel-comments .show-done').check(); await page.locator('#panel-comments .pill.published').waitFor();
 
+    // Follow tab: only open suggestions, with Follow and Dismiss.
+    await tab('Follow').click(); await page.locator('#panel-follows .show-done').uncheck();
+    assert.equal(await page.locator('#count-follows').textContent(), '1');
+    await page.locator('.suggestion', { hasText: '@uipage' }).waitFor(); assert.equal(await page.locator('.suggestion').count(), 1);
+    await btn('Follow').click(); await page.getByText('No suggestions yet.', { exact: false }).waitFor();
+    assert.equal(followCalls.at(-1), 'uipage'); assert.equal(store.getSuggestion('testaccount', 'uipage').status, 'followed');
+    await page.locator('#panel-follows .show-done').check(); await page.locator('#panel-follows .pill.dismissed').waitFor();
+    assert.equal(await page.locator('.suggestion').count(), 4);
+    await page.locator('#panel-follows .show-done').uncheck();
+
     await page.setViewportSize({ width: 390, height: 844 }); assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
     await tab('Posts').click(); await page.locator('#panel-posts .show-done').uncheck();
     await page.screenshot({ path: '/tmp/igbot-review-mobile.png', fullPage: true });
     await page.setViewportSize({ width: 1280, height: 900 }); await page.screenshot({ path: '/tmp/igbot-review-desktop.png' });
     await btn('Reject').click(); await page.getByText('Nothing to review.', { exact: false }).waitFor();
     assert.deepEqual(errors, []);
-    console.log('PASS: settings (persona, cron schedule), thread edits, Claude edits (stubbed) and editing tools, modified versions, approving a chosen version, rejection, comment drafts (dedupe, edit, approve, failed start, uncertain, resolve, restart recovery), monitor UI (start/stop, tabs, settings, cards) desktop/mobile.');
+    console.log('PASS: settings (persona, cron schedule), items, multi-item posts (order, versions, group resolve), Claude edits (stubbed) and editing tools, modified versions, rejection, follow suggestions (follow, dismiss, failure), comment drafts (dedupe, edit, approve, failed start, uncertain, resolve, restart recovery), monitor UI (start/stop, tabs, settings, composing a post, follows) desktop/mobile.');
   } finally { if (browser) await browser.close(); await new Promise(r => server.close(r)); fs.rmSync(root, { recursive: true, force: true }); }
 })().catch(e => { console.error(e); process.exitCode = 1; });

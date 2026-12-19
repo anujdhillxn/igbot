@@ -3,9 +3,10 @@ import path from 'path';
 import { randomUUID, createHash } from 'crypto';
 
 // The local review queue, under media/review/<account>/ (or REVIEW_DIR):
-//   <thread id>/thread.json + media   found posts, each optionally with a modified version
+//   <item id>/thread.json + media     found pictures/reels, one each, optionally with a modified version;
+//                                     a post is made from one or more of them
 //   comments/<id>.json                comment drafts waiting for approval
-//   suggestions.json                  accounts to follow (never followed automatically)
+//   suggestions.json                  accounts to follow (followed only when the user clicks Follow)
 //   likes.json                        posts the likes run already liked
 // Nothing here goes to MongoDB.
 
@@ -14,11 +15,14 @@ export const root = path.resolve(process.env.REVIEW_DIR || './media/review');
 export type Status = 'pending' | 'publishing' | 'published' | 'rejected' | 'uncertain';
 export type Variant = 'original' | 'modified';
 export interface Media { id: string; file: string; kind: 'image' | 'video'; hash: string; }
+// One found picture or reel (an "item"). Items from anywhere can be posted together
+// as one carousel; `post` ties the items published in the same post.
 export interface Thread {
     id: string; username: string; caption: string; source: string; note: string;
-    media: Media[];
-    modified?: { media: Media[]; note: string }; // an edited version; Approve posts whichever is chosen
-    published?: Variant;
+    slide?: number;          // its position in the source post's carousel, from 1
+    media: Media[];          // exactly one
+    modified?: { media: Media[]; note: string }; // an edited version of it; posting uses whichever is chosen
+    published?: Variant; post?: string;
     status: Status; version: number; createdAt: string; updatedAt: string; result?: string;
 }
 export type CommentOrigin = 'similar' | 'feed' | 'reply';
@@ -31,7 +35,12 @@ export interface Comment {
     text: string;
     status: Status; version: number; createdAt: string; updatedAt: string; result?: string;
 }
-export interface Suggestion { username: string; reason: string; evidence: string[]; via?: string; checkedAt: string; }
+export type SuggestionStatus = 'pending' | 'followed' | 'dismissed';
+export interface Suggestion {
+    username: string; reason: string; evidence: string[]; via?: string; checkedAt: string;
+    status?: SuggestionStatus; // missing means pending (older files)
+    result?: string; handledAt?: string;
+}
 export interface Like { url: string; likedAt: string; }
 
 const now = () => new Date().toISOString();
@@ -61,7 +70,7 @@ export function checkPending(x: { status: Status; version: number }, version: un
     if (x.version !== version) throw new Error('Draft changed. Reload and try again.');
 }
 
-// ---- threads (found posts) ----
+// ---- items (found pictures and reels) ----
 
 export function list(username: string): Thread[] {
     return fs.readdirSync(accountDir(username), { withFileTypes: true })
@@ -71,9 +80,12 @@ export function list(username: string): Thread[] {
 }
 export const get = (username: string, id: string): Thread => read(path.join(threadDir(username, id), 'thread.json'));
 export function save(t: Thread) { write(path.join(threadDir(t.username, t.id), 'thread.json'), t); return t; }
-export function create(username: string, caption: string, source: string, note: string): Thread {
-    return { id: randomUUID(), username, caption, source, note, media: [], status: 'pending', version: 1, createdAt: now(), updatedAt: now() };
+export function create(username: string, caption: string, source: string, note: string, slide?: number): Thread {
+    return { id: randomUUID(), username, caption, source, note, ...(slide ? { slide } : {}), media: [], status: 'pending', version: 1, createdAt: now(), updatedAt: now() };
 }
+export const hashOf = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex');
+// An item already holding these exact bytes (original or modified), so the same picture isn't saved twice.
+export const findByHash = (username: string, hash: string) => list(username).find(t => allMedia(t).some(m => m.hash === hash));
 export const variantMedia = (t: Thread, variant: Variant = 'original') => {
     if (variant === 'modified' && !t.modified) throw new Error('This post has no modified version');
     return variant === 'modified' ? t.modified!.media : t.media;
@@ -91,13 +103,10 @@ export function writeMedia(t: Thread, bytes: Buffer, kind: Media['kind'], ext: s
     const id = randomUUID(), file = `${id}.${ext}`;
     fs.mkdirSync(threadDir(t.username, t.id), { recursive: true, mode: 0o700 });
     fs.writeFileSync(path.join(threadDir(t.username, t.id), file), bytes, { mode: 0o600 });
-    return { id, file, kind, hash: createHash('sha256').update(bytes).digest('hex') };
+    return { id, file, kind, hash: hashOf(bytes) };
 }
 export function addMedia(t: Thread, bytes: Buffer, kind: Media['kind'], ext: string) {
-    const hash = createHash('sha256').update(bytes).digest('hex');
-    if (t.media.some(m => m.hash === hash)) return t;
-    if (t.media.length >= 10) throw new Error('A thread can contain at most 10 items');
-    if (t.media.length && (kind === 'video' || t.media.some(m => m.kind === 'video'))) throw new Error('Keep each reel in its own thread');
+    if (t.media.length) throw new Error('An item holds one picture or reel');
     t.media.push(writeMedia(t, bytes, kind, ext));
     return save(touch(t));
 }
@@ -109,18 +118,20 @@ export function setModified(t: Thread, replaceId: string, replacement: Media, no
     prune(t, before);
     return save(touch(t));
 }
-export function edit(username: string, id: string, version: number, caption: unknown, mediaIds: unknown, variant: Variant = 'original') {
-    const t = get(username, id);
-    checkPending(t, version);
+// Checks a post made of several items: 1-10 distinct pending items at their current
+// versions, each in the chosen variant. Returns them with the file to upload, in order.
+export function preparePost(username: string, picks: unknown, caption: unknown) {
+    if (!Array.isArray(picks) || picks.length < 1 || picks.length > 10) throw new Error('Pick 1 to 10 items for the post');
     if (typeof caption !== 'string' || caption.length > 2200) throw new Error('Caption must be at most 2,200 characters');
-    const pool = variantMedia(t, variant);
-    if (!Array.isArray(mediaIds) || !mediaIds.length || new Set(mediaIds).size !== mediaIds.length || mediaIds.some(m => !pool.some(x => x.id === m)))
-        throw new Error('Select at least one valid media item');
-    const before = allMedia(t), chosen = mediaIds.map(m => pool.find(x => x.id === m)!);
-    if (variant === 'modified') t.modified!.media = chosen; else t.media = chosen;
-    t.caption = caption;
-    prune(t, before);
-    return save(touch(t));
+    const ids = picks.map((p: any) => p?.id);
+    if (new Set(ids).size !== ids.length) throw new Error('Each item can be in the post only once');
+    return picks.map((p: any) => {
+        const t = get(username, String(p.id));
+        checkPending(t, p.version, 'posted');
+        const variant: Variant = p.variant === 'modified' ? 'modified' : 'original';
+        const media = variantMedia(t, variant)[0];
+        return { item: t, variant, media, file: path.join(threadDir(username, t.id), media.file) };
+    });
 }
 export function reject(username: string, id: string, version: unknown) {
     const t = get(username, id);
@@ -194,10 +205,30 @@ export function recoverPublishing() {
 
 // ---- suggestions and likes ----
 
-export const suggestions = (username: string): Suggestion[] => read(path.join(accountDir(username), 'suggestions.json'), []);
+const suggestionsFile = (username: string) => path.join(accountDir(username), 'suggestions.json');
+export const suggestions = (username: string): Suggestion[] => read<Suggestion[]>(suggestionsFile(username), []).map(x => ({ ...x, status: x.status || 'pending' }));
+// Newest first. Keeps up to 30 open suggestions; handled ones are kept so they aren't suggested again.
+function saveSuggestions(username: string, all: Suggestion[]) {
+    const open = all.filter(x => x.status === 'pending').slice(0, 30), done = all.filter(x => x.status !== 'pending').slice(0, 200);
+    write(suggestionsFile(username), all.filter(x => open.includes(x) || done.includes(x)));
+}
 export function suggest(username: string, item: Suggestion) {
-    const all = suggestions(username).filter(x => x.username !== item.username); all.unshift(item);
-    write(path.join(accountDir(username), 'suggestions.json'), all.slice(0, 30)); return item;
+    const all = suggestions(username), old = all.find(x => x.username === item.username);
+    if (old && old.status !== 'pending') throw new Error(`@${item.username} was already ${old.status}`);
+    const saved = { ...item, status: 'pending' as const };
+    saveSuggestions(username, [saved, ...all.filter(x => x !== old)]); return saved;
+}
+export function getSuggestion(username: string, target: string) {
+    const s = suggestions(username).find(x => x.username === target);
+    if (!s) throw Object.assign(new Error('Suggestion not found'), { code: 'ENOENT' });
+    return s;
+}
+export function updateSuggestion(username: string, target: string, change: Partial<Pick<Suggestion, 'status' | 'result'>>) {
+    const all = suggestions(username), s = all.find(x => x.username === target);
+    if (!s) throw Object.assign(new Error('Suggestion not found'), { code: 'ENOENT' });
+    Object.assign(s, change);
+    if (change.status && change.status !== 'pending') s.handledAt = now();
+    saveSuggestions(username, all); return s;
 }
 export const likes = (username: string): Like[] => read(path.join(accountDir(username), 'likes.json'), []);
 export function addLike(username: string, url: string) {
