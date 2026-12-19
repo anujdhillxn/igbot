@@ -4,7 +4,8 @@ import mongoose from "mongoose";
 // and a cron schedule per task. Drafts, comments and suggestions live in media/review/.
 // Older documents may still carry 2024 fields (images, videos, hashtags); they are ignored.
 
-export const TASKS = ["content", "comments", "follows", "likes"] as const;
+// post and postComments publish what the user approved; the rest find and draft things to review.
+export const TASKS = ["content", "comments", "follows", "likes", "post", "postComments"] as const;
 export type Task = (typeof TASKS)[number];
 export type Schedule = Record<Task, string>; // 5-field cron, server-local time; "" = off
 

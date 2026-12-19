@@ -5,6 +5,8 @@ import { z } from 'zod';
 import * as store from './store';
 import { fingerprint } from './fingerprint';
 import * as settings from '../accountSettings';
+import { modelOptions } from '../models';
+import { Geo, frames as videoFrames, render as renderVideo } from './video';
 
 // Modified versions are made by Claude: it looks at the meme and edits it with
 // these tools (cover text with plain boxes, draw text in a matching style, crop,
@@ -29,24 +31,68 @@ export const FONTS = (() => {
 const escapeXml = (s: string) => s.replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&apos;' }[c]!));
 const color = (c: string | undefined, fallback: string) => c && /^(#[0-9a-fA-F]{3,8}|[a-z]+|rgba?\([\d\s.,%]+\))$/.test(c) ? c : fallback;
 
+// An edit's state: the edited image, plus what was done to it kept apart so it can be
+// replayed on every frame of a reel: the painted layer (boxes, text, bands; transparent
+// elsewhere, same size as the image) and the crops and bands, in order.
+interface State { image: Buffer; layer: Buffer; geo: Geo[] }
+const clear = (width: number, height: number) => sharp({ create: { width, height, channels: 4, background: { r: 0, g: 0, b: 0, alpha: 0 } } }).png().toBuffer();
+
 export class EditSession {
-    private history: Buffer[] = [];
-    private constructor(private original: Buffer, private current: Buffer) {}
+    private history: State[] = [];
+    private state: State;
+    // For a reel: the file, and frames from across it to check the edit against.
+    private constructor(private start: State, readonly video?: { file: string; frames: Buffer[]; seconds: number[] }) { this.state = start; }
 
-    static async open(file: string) {
-        const png = await sharp(file).rotate().png().toBuffer();
-        return new EditSession(png, png);
+    private static async begin(png: Buffer, video?: EditSession['video']) {
+        const m = await sharp(png).metadata();
+        return new EditSession({ image: png, layer: await clear(m.width!, m.height!), geo: [] }, video);
     }
-    static async fromBuffer(bytes: Buffer) {
-        const png = await sharp(bytes).png().toBuffer();
-        return new EditSession(png, png);
+    static async open(file: string) { return EditSession.begin(await sharp(file).rotate().png().toBuffer()); }
+    static async fromBuffer(bytes: Buffer) { return EditSession.begin(await sharp(bytes).png().toBuffer()); }
+    // A reel: Claude edits one frame; save() applies the same edit to all of them.
+    static async openVideo(file: string) {
+        const f = await videoFrames(file);
+        return EditSession.begin(await sharp(f.base).png().toBuffer(), { file, frames: f.samples, seconds: f.seconds });
     }
 
+    private get current() { return this.state.image; }
     async size() { const m = await sharp(this.current).metadata(); return { width: m.width!, height: m.height! }; }
-    private async commit(next: Buffer) { this.history.push(this.current); this.current = await sharp(next).png().toBuffer(); }
-    undo() { if (!this.history.length) throw new Error('Nothing to undo'); this.current = this.history.pop()!; }
-    reset() { this.history.push(this.current); this.current = this.original; }
+    private async commit(image: Buffer, layer: Buffer, geo = this.state.geo) {
+        this.history.push(this.state);
+        this.state = { image: await sharp(image).png().toBuffer(), layer: await sharp(layer).png().toBuffer(), geo };
+    }
+    // Paints onto the image and the layer alike.
+    private async paint(input: Buffer, left: number, top: number) {
+        const over = [{ input, left, top }];
+        await this.commit(await sharp(this.current).composite(over).png().toBuffer(), await sharp(this.state.layer).composite(over).png().toBuffer());
+    }
+    undo() { if (!this.history.length) throw new Error('Nothing to undo'); this.state = this.history.pop()!; }
+    reset() { this.history.push(this.state); this.state = this.start; }
     jpeg() { return sharp(this.current).flatten({ background: '#fff' }).jpeg({ quality: 95 }).toBuffer(); }
+
+    // The current edit applied to one frame of the reel.
+    private async onFrame(frame: Buffer) {
+        let img = await sharp(frame).png().toBuffer();
+        for (const g of this.state.geo) img = await (g.op === 'crop' ? sharp(img).extract(g.box)
+            : sharp(img).extend({ top: g.where === 'top' ? g.height : 0, bottom: g.where === 'bottom' ? g.height : 0, left: 0, right: 0, background: '#000000' })).png().toBuffer();
+        return sharp(img).composite([{ input: this.state.layer }]).png().toBuffer();
+    }
+    // The edit on frames from across the reel, side by side, to check that the text it
+    // replaces stays put and stays covered.
+    async viewFrames() {
+        if (!this.video) throw new Error('This is a picture, not a reel');
+        const tiles = await Promise.all(this.video.frames.map(async f => sharp(await this.onFrame(f)).resize({ height: 640 }).png().toBuffer({ resolveWithObject: true })));
+        const gap = 12, width = tiles.reduce((w, t) => w + t.info.width + gap, -gap);
+        let left = 0;
+        const composite = tiles.map(t => { const c = { input: t.data, left, top: 0 }; left += t.info.width + gap; return c; });
+        const jpeg = await sharp({ create: { width, height: 640, channels: 3, background: '#808080' } }).composite(composite).jpeg({ quality: 80 }).toBuffer();
+        return { jpeg, seconds: this.video.seconds };
+    }
+    // The finished reel: the same crops, bands, boxes and text on every frame, audio unchanged.
+    async renderVideo() {
+        if (!this.video) throw new Error('This is a picture, not a reel');
+        return renderVideo(this.video.file, this.state.geo, this.state.layer);
+    }
 
     private async clamp(box: Box): Promise<Box> {
         const { width: W, height: H } = await this.size();
@@ -57,7 +103,7 @@ export class EditSession {
 
     // The image for Claude, optionally with a labelled pixel grid to read coordinates from.
     async view(grid = false, which: 'current' | 'original' = 'current') {
-        const src = which === 'original' ? this.original : this.current;
+        const src = which === 'original' ? this.start.image : this.current;
         const { width: W, height: H } = await sharp(src).metadata() as { width: number; height: number };
         let img = sharp(src).flatten({ background: '#fff' });
         if (grid) {
@@ -76,7 +122,7 @@ export class EditSession {
         const box = await this.clamp(rawBox);
         const paint = fillColor === 'auto' ? await this.surroundingColour(box) : color(fillColor, '#ffffff');
         const svg = `<svg width="${box.width}" height="${box.height}"><rect width="100%" height="100%" fill="${paint}"/></svg>`;
-        await this.commit(await sharp(this.current).composite([{ input: Buffer.from(svg), left: box.left, top: box.top }]).png().toBuffer());
+        await this.paint(await sharp(Buffer.from(svg)).png().toBuffer(), box.left, box.top);
     }
 
     private async surroundingColour(box: Box) {
@@ -135,16 +181,20 @@ export class EditSession {
         const top = box.top + (style.valign === 'top' ? 0 : style.valign === 'bottom' ? box.height - r.height : Math.round((box.height - r.height) / 2));
         const { width: W, height: H } = await this.size();
         const png = await sharp(r.png).extract({ left: Math.max(0, -left), top: Math.max(0, -top), width: Math.min(r.width, W - Math.max(0, left)) - Math.max(0, -left), height: Math.min(r.height, H - Math.max(0, top)) - Math.max(0, -top) }).toBuffer();
-        await this.commit(await sharp(this.current).composite([{ input: png, left: Math.max(0, left), top: Math.max(0, top) }]).png().toBuffer());
+        await this.paint(png, Math.max(0, left), Math.max(0, top));
         return { fontSize: best!.size, lines: best!.lines };
     }
 
-    async crop(rawBox: Box) { const box = await this.clamp(rawBox); await this.commit(await sharp(this.current).extract(box).png().toBuffer()); }
+    async crop(rawBox: Box) {
+        const box = await this.clamp(rawBox);
+        await this.commit(await sharp(this.current).extract(box).png().toBuffer(), await sharp(this.state.layer).extract(box).png().toBuffer(), [...this.state.geo, { op: 'crop', box }]);
+    }
 
     // A plain band above or below the picture, for caption-style memes.
     async addPanel(where: 'top' | 'bottom', height: number, background = '#ffffff') {
-        const h = Math.max(1, Math.min(2000, Math.round(height)));
-        await this.commit(await sharp(this.current).extend({ top: where === 'top' ? h : 0, bottom: where === 'bottom' ? h : 0, left: 0, right: 0, background: color(background, '#ffffff') }).png().toBuffer());
+        const h = Math.max(1, Math.min(2000, Math.round(height))), bg = color(background, '#ffffff');
+        const extend = { top: where === 'top' ? h : 0, bottom: where === 'bottom' ? h : 0, left: 0, right: 0, background: bg };
+        await this.commit(await sharp(this.current).extend(extend).png().toBuffer(), await sharp(this.state.layer).extend(extend).png().toBuffer(), [...this.state.geo, { op: 'pad', where, height: h }]);
     }
 }
 
@@ -166,40 +216,67 @@ export const edits: Record<string, { running: boolean; message: string; instruct
 const key = (username: string, threadId: string) => `${username}/${threadId}`;
 export const editsFor = (username: string) => Object.fromEntries(Object.entries(edits).filter(([k]) => k.startsWith(username + '/')).map(([k, v]) => [k.split('/')[1], v]));
 
-export interface EditContext { account: string; instruction: string; persona: string; note: string; caption: string }
+export interface EditContext {
+    account: string; instruction: string; persona: string; note: string; caption: string;
+    notes: string;                               // what the owner wants, learned from their decisions
+    earlier: { asked: string; made: string }[];  // modified versions of this picture already made and asked to replace
+}
 export type EditResult = { saved: true; note: string } | { saved: false; message: string };
 
 // Starts Claude on the thread's image in the background. The result becomes the
-// thread's modified version (replacing any earlier one).
-export function startEdit(username: string, threadId: string, mediaId: string | undefined, instruction = '') {
+// thread's modified version (replacing any earlier one). by: the user, or a run's own idea.
+export function startEdit(username: string, threadId: string, mediaId: string | undefined, instruction = '', by: 'user' | 'run' = 'user') {
     const t = store.get(username, threadId);
     store.checkPending(t, t.version, 'modified');
-    const media = mediaId ? t.media.find(m => m.id === mediaId) : t.media.find(m => m.kind === 'image');
-    if (!media || media.kind !== 'image') throw new Error('Choose a still image from the original post');
+    const media = mediaId ? t.media.find(m => m.id === mediaId) : t.media[0];
+    if (!media) throw new Error('Choose a picture or reel from the original post');
     if (typeof instruction !== 'string' || instruction.length > 500) throw new Error('Keep the instruction under 500 characters');
     const k = key(username, threadId);
     if (edits[k]?.running) throw new Error('Claude is already editing this post');
-    edits[k] = { running: true, message: 'Claude is editing…', instruction };
-    void (async () => {
+    edits[k] = { running: true, message: 'Waiting for another edit to finish…', instruction };
+    void queued(async () => {
+        edits[k] = { running: true, message: 'Claude is editing…', instruction };
         try {
-            const session = await EditSession.open(path.join(store.threadDir(username, threadId), media.file));
+            const file = path.join(store.threadDir(username, threadId), media.file);
+            const session = media.kind === 'video' ? await EditSession.openVideo(file) : await EditSession.open(file);
             const persona = (await settings.getSettings(username)).persona;
-            const result = await claude.run(session, { account: username, instruction, persona, note: t.note, caption: t.caption });
-            if (!result.saved) throw new Error(result.message);
+            const earlier = (store.get(username, threadId).edits || []).filter(e => e.made).map(e => ({ asked: e.instruction, made: e.made! }));
+            const result = await claude.run(session, { account: username, instruction, persona, note: t.note, caption: t.caption, notes: store.notes(username).text, earlier });
+            if (!result.saved) { store.logEdit(username, threadId, { by, instruction, failed: result.message }); throw new Error(result.message); }
             const fresh = store.get(username, threadId);
-            if (!fresh.media.some(m => m.id === media.id)) throw new Error('That image was removed while Claude was editing');
-            const jpeg = await session.jpeg();
-            store.setModified(fresh, media.id, store.writeMedia(fresh, jpeg, 'image', 'jpg', await fingerprint(jpeg)), `Modified: ${result.note}`);
+            if (!fresh.media.some(m => m.id === media.id)) throw new Error('That picture or reel was removed while Claude was editing');
+            let made: store.Media;
+            if (session.video) {
+                edits[k] = { running: true, message: 'Applying the edit to the whole reel…', instruction };
+                made = store.writeMedia(fresh, await session.renderVideo(), 'video', 'mp4');
+            } else {
+                const jpeg = await session.jpeg();
+                made = store.writeMedia(fresh, jpeg, 'image', 'jpg', await fingerprint(jpeg));
+            }
+            store.setModified(store.get(username, threadId), media.id, made, `Modified: ${result.note}`);
+            store.logEdit(username, threadId, { by, instruction, made: result.note });
             delete edits[k];
         } catch (e: any) {
             edits[k] = { running: false, message: `Edit failed: ${e.message}`, instruction };
         }
-    })();
+    });
     return edits[k];
 }
 
+// Every saved item gets an edit, so a content run can start several: run at most
+// two at a time and queue the rest.
+const MAX_EDITS = 2;
+let active = 0;
+const waiting: (() => void)[] = [];
+async function queued(job: () => Promise<void>) {
+    if (active >= MAX_EDITS) await new Promise<void>(go => waiting.push(go));
+    active++;
+    try { await job(); } finally { active--; waiting.shift()?.(); }
+}
+
 const importEsm = new Function('m', 'return import(m)') as (m: string) => Promise<any>;
-const MODEL = process.env.EDIT_MODEL || process.env.GOAL_MODEL || 'sonnet';
+// Edits are what gets posted, so they get the strongest model.
+const MODEL = process.env.EDIT_MODEL || 'opus';
 const SYSTEM = `You edit meme images for an Instagram meme page, using only the tools given. You can't generate pictures: you cover text with plain boxes, draw text, crop and add caption bands.
 Make a modified version of the meme: same template and premise, a different punchline, or what the user's instruction asks for. Match the original text style (font look, weight, size, colour, outline, position) so it looks like the meme always said this.
 How to work:
@@ -210,6 +287,10 @@ How to work:
 5. view again and fix leftovers: old letters peeking out of a box, misaligned or wrongly sized text. undo or reset if a step made it worse.
 6. When it looks clean and the joke lands, call save with the new text as the note (mention a replaced watermark). If the image can't be edited cleanly, call give_up with the reason.
 The joke: deadpan and specific, in the page's voice, never explaining itself or trying hard. No wordplay for its own sake, no setup-punchline spelled out. Keep text short like real memes.`;
+const REEL = `This is a reel. You edit one frame of it; when you save, the same boxes, text, crops and bands go on every frame, and the audio stays as it is.
+- Edit only text that stays in the same place for the whole reel, like a caption bar or a watermark. Text that moves, changes, or shows only part of the time can't be edited.
+- Prefer black or white bars: "auto" matches this one frame and can look wrong when the scene behind the box changes.
+- Before saving, call view_frames and check every frame: the old text is fully covered and the new text reads well. Fix it, or give_up if the text isn't fixed in place or the joke depends on what is said in the audio.`;
 
 async function runWithClaude(session: EditSession, ctx: EditContext): Promise<EditResult> {
     const { query, tool, createSdkMcpServer } = await importEsm('@anthropic-ai/claude-agent-sdk');
@@ -238,6 +319,11 @@ async function runWithClaude(session: EditSession, ctx: EditContext): Promise<Ed
         step('crop', 'Crop the image to box.', { box }, i => session.crop(i.box)),
         step('add_panel', 'Add a plain band above or below the picture (caption-style memes).', { where: z.enum(['top', 'bottom']), height: z.number().positive(), color: z.string().optional() },
             i => session.addPanel(i.where, i.height, i.color)),
+        ...(session.video ? [tool('view_frames', 'Reels only: see your current edit applied to frames from across the reel, side by side, to check the old text stays covered on every frame.', {},
+            async () => {
+                const v = await session.viewFrames();
+                return { content: [{ type: 'text', text: `Frames at ${v.seconds.map(s => s.toFixed(1) + 's').join(', ')}, left to right, with your edit applied.` }, { type: 'image', data: v.jpeg.toString('base64'), mimeType: 'image/jpeg' }] };
+            })] : []),
         step('undo', 'Undo the last change.', {}, async () => session.undo()),
         step('reset', 'Go back to the original image.', {}, async () => session.reset()),
         tool('save', 'Save the current image as the modified version. note: the new text, briefly.', { note: z.string().min(1).max(200) },
@@ -246,10 +332,15 @@ async function runWithClaude(session: EditSession, ctx: EditContext): Promise<Ed
             async (i: any) => { result = { saved: false, message: i.reason }; return { content: [{ type: 'text', text: 'Recorded. Stop now.' }] }; }),
     ];
     const prompt = `Make a modified version of this meme.\nOur handle (for the watermark): @${ctx.account}\nInstruction: ${ctx.instruction.trim() || 'none; pick a different punchline yourself.'}\n` +
-        `Page persona: ${ctx.persona || '(none)'}\nAbout the post: ${ctx.note || '-'}\nIts draft caption: ${ctx.caption || '-'}\nStart with view (grid=true).`;
+        `Page persona: ${ctx.persona || '(none)'}\nAbout the post: ${ctx.note || '-'}\nIts draft caption: ${ctx.caption || '-'}\n` +
+        (ctx.notes ? `What the owner wants, learned from their decisions (follow it):\n${ctx.notes}\n` : '') +
+        (ctx.earlier.length ? `Modified versions of this picture already made, each of which the owner asked to replace: ${JSON.stringify(ctx.earlier)}. ` +
+            `They missed: make something clearly different, and follow the new instruction above all.\n` : '') +
+        (session.video ? `This is a reel: view shows one frame of it. Look at view_frames early, to see which text stays put.\n` : '') +
+        `Start with view (grid=true).`;
     const run = query({
         prompt,
-        options: { model: MODEL, systemPrompt: SYSTEM, mcpServers: { editor: createSdkMcpServer({ name: 'editor', version: '1.0.0', tools }) },
+        options: { ...modelOptions(MODEL), systemPrompt: session.video ? `${SYSTEM}\n${REEL}` : SYSTEM, mcpServers: { editor: createSdkMcpServer({ name: 'editor', version: '1.0.0', tools }) },
             tools: [], allowedTools: tools.map((t: any) => `mcp__editor__${t.name}`), settingSources: [], maxTurns: 40 },
     });
     for await (const msg of run) {

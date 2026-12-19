@@ -46,6 +46,11 @@ const tasks = require('../dist/services/review/tasks');
   log = await tick(agents, schedules, at(10, 0, 3), run);
   assert(log.some(l => /content \(20\+ pictures already waiting/.test(l)) && log.some(l => /likes \(daily like limit/.test(l)));
   assert.deepEqual(started, ['content', 'likes']);
-  console.log('PASS: cron matching, per-task schedules, waiting for a busy account, give-up, queue and like limits.');
+  // Posting runs skip when there is too little approved.
+  const posting = { [u]: { ...off, post: '0 9 * * *', postComments: '0 9 * * *' } };
+  log = await tick(agents, posting, at(9, 0, 4), run);
+  assert(log.some(l => /post \(fewer than 5 approved pictures/.test(l)) && log.some(l => /postComments \(no approved comments/.test(l)));
+  assert.deepEqual(started, ['content', 'likes']);
+  console.log('PASS: cron matching, per-task schedules, waiting for a busy account, give-up, queue, like and posting limits.');
   fs.rmSync(process.env.REVIEW_DIR, { recursive: true, force: true });
 })().catch(e => { console.error(e); process.exit(1); });

@@ -75,7 +75,7 @@
   .card-head { display: flex; justify-content: space-between; gap: 8px; align-items: center; margin-bottom: 8px; }
   .card-head b { font-size: 13px; }
   .pill { font-size: 11px; padding: 1px 7px; border-radius: 9px; background: #2a2a2a; color: #bbb; white-space: nowrap; }
-  .pill.uncertain { background: #4a3510; color: #f6c26b; } .pill.queued { background: #2b2b45; color: #bdbdf5; } .pill.publishing { background: #1d3550; color: #9bc3ff; } .pill.published { background: #1f3b29; color: #8fd4a2; }
+  .pill.uncertain { background: #4a3510; color: #f6c26b; } .pill.queued { background: #2b2b45; color: #bdbdf5; } .pill.approved { background: #1f3b29; color: #8fd4a2; } .pill.publishing { background: #1d3550; color: #9bc3ff; } .pill.published { background: #1f3b29; color: #8fd4a2; }
   .pill.followed { background: #1f3b29; color: #8fd4a2; }
   .card textarea { margin: 8px 0 4px; }
   .card .row { margin-top: 8px; }
@@ -85,15 +85,8 @@
   .media-item { flex: 0 0 160px; }
   .media-item img, .media-item video { width: 160px; height: 180px; object-fit: contain; background: #080808; border-radius: 4px; display: block; }
   .media-item button { width: 100%; margin-top: 4px; padding: 3px; font-size: 12px; }
-  .card.picked { border-color: var(--accent); }
+  .card.approved { border-color: #3f7650; }
   .item-media img, .item-media video { width: 100%; height: 220px; object-fit: contain; background: #080808; border-radius: 4px; display: block; }
-  .compose { border-color: var(--accent); background: #161b22; }
-  @media (min-width: 900px) { .compose { position: sticky; top: 0; z-index: 2; } }
-  .thumbs { display: flex; gap: 8px; overflow-x: auto; padding-bottom: 4px; }
-  .thumb { flex: 0 0 76px; text-align: center; font-size: 12px; }
-  .thumb img, .thumb video { width: 76px; height: 76px; object-fit: cover; border-radius: 4px; display: block; background: #080808; }
-  .thumb .row { gap: 2px; justify-content: center; margin-top: 4px; flex-wrap: nowrap; }
-  .thumb button { padding: 1px 6px; font-size: 12px; }
   blockquote { margin: 6px 0; padding-left: 8px; border-left: 2px solid #555; color: #bbb; }
   .suggestion { padding: 10px 0; border-bottom: 1px solid var(--line); }
   .suggestion p { margin: 6px 0; }
@@ -103,6 +96,7 @@
   /* settings */
   #panel-settings h3 { margin: 18px 0 4px; font-size: 14px; }
   #persona { min-height: 120px; margin-top: 6px; }
+  #notes { min-height: 160px; margin-top: 6px; font-size: 13px; }
   #panel-settings > .row { margin-top: 8px; }
   .cron-row { display: grid; grid-template-columns: 120px 1fr; gap: 2px 8px; align-items: center; margin: 8px 0; }
   .cron-row span { grid-column: 2; }
@@ -128,13 +122,14 @@
     <div id="actions">
       <div class="row" id="start-row">
         <button id="start" class="primary">Start</button>
-        <label class="check" title="Run Chrome without a window; watch it here instead"><input type="checkbox" id="headless"> headless</label>
       </div>
       <div class="row" id="runs">
         <button data-run="content">Find posts</button>
         <button data-run="comments">Draft comments</button>
         <button data-run="follows">Find accounts</button>
         <button data-run="likes">Like posts</button>
+        <button data-run="post" title="Post a carousel of 5–10 approved pictures now">Post carousel</button>
+        <button data-run="postComments" title="Post up to 5 approved comments now">Post comments</button>
         <button id="stop" class="reject">Stop</button>
       </div>
       <ol id="queue" aria-label="Queue"></ol>
@@ -148,12 +143,11 @@
       <button role="tab" data-panel="settings">Settings</button>
     </nav>
     <section class="panel" id="panel-posts" role="tabpanel">
-      <div class="panel-head"><span class="muted">Add pictures from any posts, then post them together.</span><label class="check"><input type="checkbox" class="show-done"> show done</label></div>
-      <div id="compose" class="card compose" hidden></div>
+      <div class="panel-head"><span class="muted" id="posts-note">Approve what to post. Post carousel posts 5–10 approved at a time, oldest first.</span><label class="check"><input type="checkbox" class="show-done"> show done</label></div>
       <div id="threads"></div>
     </section>
     <section class="panel" id="panel-comments" role="tabpanel" hidden>
-      <div class="panel-head"><span class="muted">Approve posts the comment immediately.</span><label class="check"><input type="checkbox" class="show-done"> show done</label></div>
+      <div class="panel-head"><span class="muted" id="comments-note">Approved comments go out on the Post comments schedule.</span><label class="check"><input type="checkbox" class="show-done"> show done</label></div>
       <div id="comments"></div>
     </section>
     <section class="panel" id="panel-follows" role="tabpanel" hidden>
@@ -164,12 +158,18 @@
       <label for="persona"><b>Persona</b></label>
       <textarea id="persona" maxlength="10000" aria-label="Persona"></textarea>
       <div class="row"><button id="save-persona">Save persona</button><span id="persona-status" class="muted" role="status"></span></div>
+      <h3><label for="notes">Notes</label></h3>
+      <p class="muted">What Claude has learned from your decisions: what you post, reject and rewrite, and the modified versions you ask for again. Runs and edits follow these. Claude rewrites them every 10 decisions; edit them freely.</p>
+      <textarea id="notes" maxlength="4000" aria-label="Notes" placeholder="Nothing learned yet."></textarea>
+      <div class="row"><button id="save-notes">Save notes</button><button id="refresh-notes">Update from my decisions</button><span id="notes-status" class="muted" role="status"></span></div>
       <h3>Schedule</h3>
       <p class="muted">Cron, server time: minute hour day month weekday. <code>0 10,19 * * *</code> is 10:00 and 19:00; <code>30 21 * * 1-5</code> is weekdays at 21:30. Empty is off.</p>
       <div class="cron-row"><label for="cron-content">Find posts</label><input type="text" id="cron-content" class="cron" placeholder="off" spellcheck="false"><span class="muted" data-next="content"></span></div>
       <div class="cron-row"><label for="cron-comments">Draft comments</label><input type="text" id="cron-comments" class="cron" placeholder="off" spellcheck="false"><span class="muted" data-next="comments"></span></div>
       <div class="cron-row"><label for="cron-follows">Find accounts</label><input type="text" id="cron-follows" class="cron" placeholder="off" spellcheck="false"><span class="muted" data-next="follows"></span></div>
       <div class="cron-row"><label for="cron-likes">Like posts</label><input type="text" id="cron-likes" class="cron" placeholder="off" spellcheck="false"><span class="muted" data-next="likes"></span></div>
+      <div class="cron-row"><label for="cron-post">Post carousel</label><input type="text" id="cron-post" class="cron" placeholder="off" spellcheck="false"><span class="muted" data-next="post"></span></div>
+      <div class="cron-row"><label for="cron-postComments">Post comments</label><input type="text" id="cron-postComments" class="cron" placeholder="off" spellcheck="false"><span class="muted" data-next="postComments"></span></div>
       <div class="row"><button id="save-schedule">Save schedule</button><span id="schedule-status" class="muted" role="status"></span></div>
     </section>
   </aside>
@@ -180,8 +180,8 @@
 </main>
 <script>
   const $ = (id) => document.getElementById(id);
-  const img = $("screen"), info = $("info"), messageEl = $("review-message"), personaEl = $("persona");
-  const TASKS = ["content", "comments", "follows", "likes"];
+  const img = $("screen"), info = $("info"), messageEl = $("review-message"), personaEl = $("persona"), notesEl = $("notes");
+  const TASKS = ["content", "comments", "follows", "likes", "post", "postComments"];
   const cronEl = Object.fromEntries(TASKS.map((t) => [t, $("cron-" + t)]));
   const ORIGIN = { similar: "similar account", feed: "home feed", reply: "reply on own post" };
   const STATUS = { IDLE: "idle", NEEDS_HUMAN: "needs you: security check", STOPPED: "not running", STARTING: "starting…", BUSY: "working", ERROR: "error" };
@@ -190,16 +190,17 @@
   let current = decodeURIComponent(location.hash.slice(1)) || (location.pathname.split("/")[2] || "");
   let accounts = [], agentMessage = { text: "", error: false }, agentMessageTimer;
   const starting = new Set();
-  let loadedAccount = null, reviewData = null, renderedData = null, reviewRequest = 0, dirtyPersona = false, dirtySchedule = false, showDone = false;
+  let loadedAccount = null, reviewData = null, renderedData = null, reviewRequest = 0, dirtyPersona = false, dirtyNotes = false, dirtySchedule = false, showDone = false;
   const drafts = new Map(), variantPref = new Map();
-  // The post being put together, per account: item ids in order, and its caption.
-  const composing = new Map();
 
   const text = (tag, value, cls) => { const el = document.createElement(tag); el.textContent = value; if (cls) el.className = cls; return el; };
   const link = (label, href) => { const a = text("a", label); a.href = href; a.target = "_blank"; a.rel = "noopener noreferrer"; return a; };
   const button = (label, fn, cls) => { const b = text("button", label, cls); b.onclick = fn; return b; };
   const reviewBase = (name = current) => "/review/" + encodeURIComponent(name);
-  const open = (s) => ["pending", "queued", "publishing", "uncertain"].includes(s.status);
+  const open = (s) => ["pending", "approved", "queued", "publishing", "uncertain"].includes(s.status);
+  const needsYou = (s) => s.status === "pending" || s.status === "uncertain";
+  // Order in the lists: what needs you, then what is approved or going out, then the rest.
+  const rank = (s) => needsYou(s) ? 0 : open(s) ? 1 : 2;
   const queued = (key) => (reviewData?.queue || []).some((j) => j.key === key);
   const agentOf = (name = current) => accounts.find((a) => a.username === name);
   async function api(url, method = "GET", body) {
@@ -222,7 +223,7 @@
   async function startAgent() {
     const name = current; if (!name || starting.has(name)) return;
     starting.add(name); say("Logging in can take up to a minute…"); renderTabs();
-    try { say(await api("/agents/start", "POST", { username: name, headless: $("headless").checked }), false, 8000); }
+    try { say(await api("/agents/start", "POST", { username: name }), false, 8000); }
     catch (e) { say(e.message, true); }
     finally { starting.delete(name); await refresh(); }
   }
@@ -252,7 +253,6 @@
     $("start-row").hidden = live; $("runs").hidden = !live;
     $("start").disabled = !a || isStarting;
     $("start").textContent = isStarting ? "Starting…" : a?.status === "ERROR" ? "Restart" : "Start";
-    $("headless").parentElement.hidden = isStarting;
     // Runs go into the account's queue; each kind can wait there once.
     document.querySelectorAll("#runs button:not(#stop)").forEach((b) => {
       const inQueue = queued("run:" + b.dataset.run); b.disabled = inQueue; b.title = inQueue ? "Already in the queue" : b.dataset.title || "";
@@ -263,30 +263,22 @@
   document.querySelectorAll("#runs button:not(#stop)").forEach((b) => { b.dataset.title = b.title; });
 
   // ---- review data ----
-  const itemVariant = (t) => t.modified && variantPref.get(current + ":" + t.id) === "modified" ? "modified" : "original";
+  // Once approved, an item shows the version that will be posted; while pending, the one picked on its card.
+  const itemVariant = (t) => t.status !== "pending" && t.published ? t.published : t.modified && variantPref.get(current + ":" + t.id) === "modified" ? "modified" : "original";
   const itemMedia = (t, variant = itemVariant(t)) => (variant === "modified" ? t.modified.media : t.media)[0];
   const mediaUrl = (t, m) => reviewBase() + "/threads/" + t.id + "/media/" + m.id;
-  function compose() {
-    if (!composing.has(current)) composing.set(current, { ids: [], caption: "", touched: false });
-    const c = composing.get(current), pending = new Set((reviewData?.threads || []).filter((t) => t.status === "pending").map((t) => t.id));
-    if (reviewData) c.ids = c.ids.filter((id) => pending.has(id));
-    return c;
-  }
-  function addToPost(t) {
-    const c = compose(); if (c.ids.includes(t.id) || c.ids.length >= 10) return;
-    if (!c.ids.length && !c.touched) c.caption = t.caption;
-    c.ids.push(t.id);
-  }
-  function commentDraft(c) {
-    const key = current + ":c:" + c.id;
-    if (!drafts.has(key) || drafts.get(key).version !== c.version) drafts.set(key, { version: c.version, text: c.text });
+  // Text typed into a card, kept across redraws until the draft changes.
+  function draftOf(kind, x, text) {
+    const key = current + ":" + kind + ":" + x.id;
+    if (!drafts.has(key) || drafts.get(key).version !== x.version) drafts.set(key, { version: x.version, text });
     return drafts.get(key);
   }
+  const commentDraft = (c) => draftOf("c", c, c.text);
   function showNext(nextRuns) {
     for (const t of TASKS) document.querySelector(`[data-next="${t}"]`).textContent =
       nextRuns[t] ? "next " + new Date(nextRuns[t]).toLocaleString([], { weekday: "short", hour: "2-digit", minute: "2-digit" }) : "";
   }
-  // force: redraw even if the data is unchanged (local state like the post being composed changed).
+  // force: redraw even if the data is unchanged (local state changed).
   async function loadReview(reset = false, force = false) {
     const name = current, request = ++reviewRequest;
     if (!name) return;
@@ -294,10 +286,11 @@
       const data = await api(reviewBase(name)); if (name !== current || request !== reviewRequest) return;
       reviewData = data;
       if (reset || !dirtyPersona) personaEl.value = data.persona;
+      if (reset || !dirtyNotes) { notesEl.value = data.notes.text; showNotes(data.notes); }
       if (reset || !dirtySchedule) for (const t of TASKS) cronEl[t].value = data.schedule[t];
       showNext(data.nextRuns);
-      $("count-posts").textContent = data.threads.filter(open).length || "";
-      $("count-comments").textContent = data.comments.filter(open).length || "";
+      $("count-posts").textContent = data.threads.filter(needsYou).length || "";
+      $("count-comments").textContent = data.comments.filter(needsYou).length || "";
       $("count-follows").textContent = data.suggestions.filter((s) => s.status === "pending").length || "";
       updateControls();
       // Don't redraw under someone typing in a card, or when nothing changed: a redraw
@@ -310,11 +303,10 @@
   }
   function showAccount() {
     if (loadedAccount === current) return;
-    loadedAccount = current; dirtyPersona = false; dirtySchedule = false; reviewData = null; renderedData = null; say(""); messageEl.textContent = ""; personaEl.value = "";
+    loadedAccount = current; dirtyPersona = false; dirtyNotes = false; dirtySchedule = false; reviewData = null; renderedData = null; say(""); messageEl.textContent = ""; personaEl.value = ""; notesEl.value = "";
     for (const t of TASKS) cronEl[t].value = "";
-    $("persona-status").textContent = ""; $("schedule-status").textContent = "";
+    $("persona-status").textContent = ""; $("notes-status").textContent = ""; $("schedule-status").textContent = "";
     for (const id of ["threads", "comments", "suggestion-list", "queue", "count-posts", "count-comments", "count-follows"]) $(id).replaceChildren();
-    $("compose").hidden = true;
     loadReview(true);
   }
 
@@ -348,7 +340,7 @@
   const resolveRow = (kind, x) => [
     text("p", "Instagram didn't clearly confirm this. Check the account, then say what happened.", "muted"),
     actionRow([["It posted", () => api(`${reviewBase()}/${kind}/${x.id}/resolve`, "POST", { version: x.version, posted: true })],
-               ["Not posted — back to queue", () => api(`${reviewBase()}/${kind}/${x.id}/resolve`, "POST", { version: x.version, posted: false })]]),
+               ["Not posted — post it later", () => api(`${reviewBase()}/${kind}/${x.id}/resolve`, "POST", { version: x.version, posted: false })]]),
   ];
   function mediaEl(t, m, big) {
     const el = document.createElement(m.kind === "video" ? "video" : "img"); el.src = mediaUrl(t, m);
@@ -356,39 +348,13 @@
     else { el.alt = big ? "Picture — click for full size" : "Picture"; if (big) { el.style.cursor = "zoom-in"; el.onclick = () => window.open(el.src, "_blank", "noopener"); } }
     return el;
   }
-  function renderCompose() {
-    const box = $("compose"), c = compose(), items = c.ids.map((id) => reviewData.threads.find((t) => t.id === id));
-    box.hidden = !items.length; box.replaceChildren(); if (!items.length) return;
-    const n = items.length;
-    box.append(head("New post", n === 1 ? (itemMedia(items[0]).kind === "video" ? "reel" : "1 picture") : `carousel · ${n}`));
-    const thumbs = text("div", "", "thumbs");
-    items.forEach((t, i) => {
-      const th = text("div", "", "thumb"), move = (to) => { c.ids.splice(i, 1); c.ids.splice(to, 0, t.id); renderReview(); };
-      th.append(mediaEl(t, itemMedia(t), false), text("div", `${i + 1}${itemVariant(t) === "modified" ? " · modified" : ""}`, "muted"));
-      const row = text("div", "", "row");
-      const left = button("◀", () => move(i - 1)), right = button("▶", () => move(i + 1));
-      left.disabled = i === 0; right.disabled = i === n - 1;
-      left.setAttribute("aria-label", `Move item ${i + 1} left`); right.setAttribute("aria-label", `Move item ${i + 1} right`);
-      const drop = button("✕", () => { c.ids.splice(i, 1); renderReview(); }); drop.setAttribute("aria-label", `Take item ${i + 1} out`);
-      row.append(left, right, drop); th.append(row); thumbs.append(th);
-    });
-    const caption = document.createElement("textarea"); caption.value = c.caption; caption.maxLength = 2200; caption.rows = 2;
-    caption.placeholder = "Caption (empty is fine)"; caption.setAttribute("aria-label", "Post caption");
-    caption.oninput = () => { c.caption = caption.value; c.touched = true; };
-    box.append(thumbs, caption, actionRow([
-      [n === 1 ? "Post it" : `Post these ${n} together`, async () => {
-        await api(reviewBase() + "/posts", "POST", { items: items.map((t) => ({ id: t.id, version: t.version, variant: itemVariant(t) })), caption: c.caption });
-        composing.delete(current);
-      }, "approve"],
-      ["Clear", async () => { composing.delete(current); }]]));
-  }
   function threadCard(t) {
     const key = current + ":" + t.id, variant = itemVariant(t), m = itemMedia(t), editable = t.status === "pending";
-    const c = compose(), picked = c.ids.includes(t.id), card = text("article", "", "card" + (picked ? " picked" : ""));
+    const card = text("article", "", "card" + (t.status === "approved" ? " approved" : "")); card.dataset.id = t.id;
     const kind = m?.kind === "video" ? "Reel" : "Picture";
     card.append(head(t.modified ? `${kind} · ${variant === "modified" ? "modified version" : "original"}` : kind,
       t.status + (t.status === "published" && t.published ? ` (${t.published})` : "")));
-    if (t.modified) card.append(button(variant === "modified" ? "Show original" : "Show modified version",
+    if (t.modified && editable) card.append(button(variant === "modified" ? "Show original" : "Show modified version",
       () => { variantPref.set(key, variant === "modified" ? "original" : "modified"); renderReview(); }));
     if (t.modified && variant === "modified") card.append(text("p", t.modified.note, "muted"));
     if (m) { const box = text("div", "", "item-media"); box.append(mediaEl(t, m, true)); card.append(box); }
@@ -397,23 +363,27 @@
     if (fromPost.length > 1) meta.append(` · slide ${t.slide || "?"} (${fromPost.length} saved from this post)`);
     if (t.note) meta.append(" · " + t.note);
     card.append(meta);
-    if (t.caption) card.append(text("p", (t.status === "published" ? "Caption: " : "Suggested caption: ") + t.caption, "muted"));
+    const url = reviewBase() + "/threads/" + t.id;
+    if (editable) {
+      // The caption goes with the item; a carousel uses the caption of its first item.
+      const d = draftOf("t", t, t.caption), caption = document.createElement("textarea");
+      caption.value = d.text; caption.maxLength = 2200; caption.rows = 2; caption.placeholder = "Caption (empty is fine)";
+      caption.setAttribute("aria-label", "Caption"); caption.oninput = () => { d.text = caption.value; };
+      card.append(caption);
+    } else if (t.caption) card.append(text("p", "Caption: " + t.caption, "muted"));
     if (t.result) card.append(text("p", t.result, "muted"));
     if (t.status === "uncertain") card.append(...resolveRow("threads", t));
+    if (t.status === "approved") {
+      card.append(text("p", `Approved (${variant === "modified" ? "modified version" : "original"}); goes out with the next carousel.`, "muted"),
+        actionRow([["Unapprove", () => api(url + "/unapprove", "POST", { version: t.version })]]));
+    }
     if (editable) {
-      const url = reviewBase() + "/threads/" + t.id, row = actionRow([["Reject", () => api(url + "/reject", "POST", { version: t.version }), "reject"]]), reject = row.firstChild;
-      const add = button(picked ? "Remove from post" : "Add to post", () => {
-        if (picked) c.ids = c.ids.filter((x) => x !== t.id); else addToPost(t);
-        renderReview();
-      }, picked ? "" : "approve");
-      if (!picked && c.ids.length >= 10) { add.disabled = true; add.title = "A post holds up to 10 items"; }
-      row.insertBefore(add, reject);
-      const rest = fromPost.filter((x) => x.status === "pending" && !c.ids.includes(x.id)).sort((a, b) => (a.slide || 0) - (b.slide || 0));
-      if (fromPost.length > 1 && rest.length > 1 && !picked) row.insertBefore(button(`Add all ${rest.length} from this post`, () => { rest.forEach(addToPost); renderReview(); }), reject);
-      card.append(row);
+      card.append(actionRow([
+        ["Approve", () => api(url + "/approve", "POST", { version: t.version, variant, caption: draftOf("t", t, t.caption).text }), "approve"],
+        ["Reject", () => api(url + "/reject", "POST", { version: t.version }), "reject"]]));
       const edit = reviewData.edits?.[t.id];
-      if (edit?.running) card.append(text("p", "Claude is editing the image" + (edit.instruction ? `: “${edit.instruction}”` : "") + "…", "muted working"));
-      else if (t.media[0]?.kind === "image") {
+      if (edit?.running) card.append(text("p", (edit.message || "Claude is editing…") + (edit.instruction ? ` (“${edit.instruction}”)` : ""), "muted working"));
+      else if (t.media[0]) {
         if (edit?.message) card.append(text("p", edit.message, "muted error-text"));
         const box = document.createElement("details"); box.append(text("summary", t.modified ? "Ask Claude for another modified version" : "Make a modified version"));
         const input = document.createElement("textarea"); input.rows = 2; input.maxLength = 500; input.setAttribute("aria-label", "What to change");
@@ -434,10 +404,12 @@
     card.append(box);
     if (c.result) card.append(text("p", c.result, "muted"));
     if (c.status === "uncertain") card.append(...resolveRow("comments", c));
+    const url = reviewBase() + "/comments/" + c.id;
+    if (c.status === "approved") card.append(text("p", "Approved; goes out on the Post comments schedule.", "muted"),
+      actionRow([["Unapprove", () => api(url + "/unapprove", "POST", { version: c.version })]]));
     if (editable) {
-      const url = reviewBase() + "/comments/" + c.id;
       card.append(actionRow([
-        ["Approve & post", () => api(url + "/approve", "POST", { version: d.version, text: d.text }), "approve"],
+        ["Approve", () => api(url + "/approve", "POST", { version: d.version, text: d.text }), "approve"],
         ["Save edits", () => api(url, "PATCH", { version: d.version, text: d.text })],
         ["Reject", () => api(url + "/reject", "POST", { version: d.version }), "reject"]]));
     }
@@ -445,8 +417,13 @@
   }
   function renderReview() {
     if (!reviewData) return;
-    const fill = (id, items, make, emptyText) => { const el = $(id); el.replaceChildren(...items.map(make)); if (!items.length) el.append(text("p", emptyText, "empty-note")); };
-    renderCompose();
+    const fill = (id, items, make, emptyText) => {
+      const el = $(id), sorted = items.map((x, i) => [x, i]).sort((a, b) => rank(a[0]) - rank(b[0]) || a[1] - b[1]).map((x) => x[0]);
+      el.replaceChildren(...sorted.map(make)); if (!items.length) el.append(text("p", emptyText, "empty-note"));
+    };
+    const approvedItems = reviewData.threads.filter((t) => t.status === "approved").length, approvedComments = reviewData.comments.filter((c) => c.status === "approved").length;
+    $("posts-note").textContent = `${approvedItems} approved. Post carousel posts 5–10 approved at a time, oldest first${approvedItems < 5 ? `; it needs ${5 - approvedItems} more` : ""}.`;
+    $("comments-note").textContent = `${approvedComments} approved. Post comments posts up to 5 at a time, oldest first.`;
     fill("threads", reviewData.threads.filter((t) => showDone || open(t)), threadCard, "Nothing to review. Find posts looks for memes to repost.");
     fill("comments", reviewData.comments.filter((c) => showDone || open(c)), commentCard, "No comment drafts. Draft comments writes some for you to approve.");
     fill("suggestion-list", reviewData.suggestions.filter((s) => showDone || s.status === "pending"), (s) => {
@@ -472,11 +449,31 @@
   // ---- runs and settings ----
   document.querySelectorAll("[data-run]").forEach((b) => b.onclick = async () => {
     try {
-      if (dirtyPersona) throw new Error("Save your persona first (Settings).");
+      if (dirtyPersona || dirtyNotes) throw new Error("Save your persona and notes first (Settings).");
       await api(reviewBase() + "/run/" + b.dataset.run, "POST", {}); await loadReview(false, true);
     } catch (e) { messageEl.textContent = e.message; }
   });
   personaEl.oninput = () => { dirtyPersona = true; $("persona-status").textContent = "Unsaved"; };
+  // Notes: who last wrote them and when, or that Claude is rewriting them.
+  function showNotes(n) {
+    const when = (iso) => new Date(iso).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
+    const since = `${n.since} new decision${n.since === 1 ? "" : "s"} since`, status = $("notes-status");
+    status.className = "muted" + (n.state?.running ? " working" : n.state?.message ? " error-text" : "");
+    status.textContent = n.state?.running ? n.state.message : n.state?.message ? n.state.message
+      : n.updatedAt ? `${n.by === "user" ? "You edited them" : "Claude updated them"} ${when(n.updatedAt)} · ${since}` : `Not written yet · ${n.since} decision${n.since === 1 ? "" : "s"} so far`;
+    $("refresh-notes").disabled = !!n.state?.running;
+  }
+  notesEl.oninput = () => { dirtyNotes = true; $("notes-status").className = "muted"; $("notes-status").textContent = "Unsaved"; };
+  $("save-notes").onclick = async () => {
+    const name = current, value = notesEl.value;
+    try { await api(reviewBase(name) + "/notes", "PUT", { text: value }); if (name === current && notesEl.value === value) dirtyNotes = false; await loadReview(); }
+    catch (e) { $("notes-status").textContent = e.message; }
+  };
+  $("refresh-notes").onclick = async () => {
+    if (dirtyNotes && !confirm("Claude will rewrite the notes from your decisions, and your unsaved edits will be lost. Go ahead?")) return;
+    try { await api(reviewBase() + "/notes/refresh", "POST"); dirtyNotes = false; await loadReview(); }
+    catch (e) { $("notes-status").textContent = e.message; }
+  };
   $("save-persona").onclick = async () => {
     const name = current, value = personaEl.value;
     try { await api(reviewBase(name) + "/persona", "PUT", { text: value }); if (name === current && personaEl.value === value) { dirtyPersona = false; $("persona-status").textContent = "Saved"; } }

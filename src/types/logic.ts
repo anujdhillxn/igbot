@@ -14,7 +14,6 @@ export interface IAgent {
     context: BrowserContext;
     page: Page;
     status: AgentStatus;
-    headless: boolean;
 }
 
 export enum AgentStatus {

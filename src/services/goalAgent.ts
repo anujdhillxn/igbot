@@ -3,6 +3,7 @@ import { AgentStatus, IAgent } from "../types/logic";
 import { humanPause, runTool, snapshot } from "./browserTools";
 import { handOff } from "./handoff";
 import { getLogger } from "./logger";
+import { modelOptions } from "./models";
 
 // Goal-driven browsing: Claude (through the Claude Agent SDK, on the machine's
 // Claude Code login, no API key) gets the agent's browser as tools and works
@@ -36,7 +37,7 @@ export const runGoal = async (
     username: string,
     goal: string,
     maxTurns = 40,
-    review?: { tools: any[]; instructions: string }
+    review?: { tools: any[]; instructions: string; model?: string }
 ): Promise<GoalResult> => {
     const logger = getLogger(username, "goal");
     const agent = agents[username];
@@ -114,7 +115,7 @@ export const runGoal = async (
         const run = query({
             prompt: `Goal: ${goal}`,
             options: {
-                model: MODEL,
+                ...modelOptions(review?.model || MODEL),
                 systemPrompt: SYSTEM + (review ? "\n" + review.instructions : ""),
                 mcpServers: { browser: server },
                 tools: [], // no built-in tools: no shell, no files

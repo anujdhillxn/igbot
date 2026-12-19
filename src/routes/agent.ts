@@ -31,7 +31,6 @@ router.get("/", handle(async (req, res) => {
     res.json(accounts.map(({ username }) => ({
         username,
         status: agents[username]?.status || "STOPPED",
-        headless: agents[username]?.headless ?? null,
         url: currentUrl(agents[username]),
     })));
 }));
@@ -39,15 +38,14 @@ router.get("/", handle(async (req, res) => {
 router.get("/status/:username", handle(async (req, res) => {
     const agent = req.app.locals.agents[req.params.username];
     if (!agent) return res.status(404).json({ message: "Agent not running." });
-    res.json({ status: agent.status, headless: agent.headless, url: currentUrl(agent) });
+    res.json({ status: agent.status, url: currentUrl(agent) });
 }));
 
-// Body: { username, headless?, width?, height? }
+// Body: { username, width?, height? }. Chrome always runs headless; watch it in the monitor.
 router.post("/start", handle(async (req, res) => {
     const { code, message } = await startAgent(
         req.app.locals.agents,
         req.body.username,
-        req.body.headless === true,
         req.body.width || 1280,
         req.body.height || 900
     );

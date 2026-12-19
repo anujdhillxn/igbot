@@ -3,6 +3,7 @@ import { IAgent } from "../types/logic";
 import { allSchedules, isDue } from "./accountSettings";
 import * as store from "./review/store";
 import { busyReason, LIKES_PER_DAY, startRun } from "./review/tasks";
+import { POST_MIN } from "./review/publish";
 
 // Runs each account's tasks at the times its cron strings give (server-local),
 // read fresh from MongoDB every pass. A run that's due while the account is busy
@@ -22,6 +23,8 @@ function skipReason(username: string, task: Task) {
     if (task === "comments" && store.listComments(username).filter((c) => c.status === "pending").length >= LIMITS.comments)
         return `${LIMITS.comments}+ comments already waiting for review`;
     if (task === "likes" && store.likesSince(username, 86400000) >= LIKES_PER_DAY) return "daily like limit reached";
+    if (task === "post" && store.approvedItems(username).length < POST_MIN) return `fewer than ${POST_MIN} approved pictures`;
+    if (task === "postComments" && !store.approvedComments(username).length) return "no approved comments";
     return "";
 }
 

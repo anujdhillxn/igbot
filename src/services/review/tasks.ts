@@ -8,6 +8,7 @@ import * as store from './store';
 import { capture, postUrl } from './collect';
 import { startEdit } from './editor';
 import { enqueue, jobs } from './queue';
+import { postCarousel, postComments } from './publish';
 
 // The four kinds of run. Each gives Claude the account's browser for reading
 // (goto, scroll, observe, read_page) plus only the tools its job needs:
@@ -18,7 +19,7 @@ import { enqueue, jobs } from './queue';
 
 export const LIKES_PER_RUN = 10;
 export const LIKES_PER_DAY = 40;
-export const LABELS: Record<Task, string> = { content: 'Find posts', comments: 'Draft comments', follows: 'Find accounts', likes: 'Like posts' };
+export const LABELS: Record<Task, string> = { content: 'Find posts', comments: 'Draft comments', follows: 'Find accounts', likes: 'Like posts', post: 'Post carousel', postComments: 'Post comments' };
 
 export const runs: Record<string, { task: Task; running: boolean; message: string }> = {};
 
@@ -62,15 +63,24 @@ export function busyReason(agents: Record<string, IAgent>, username: string) {
 // Queues a run; it starts once the account is idle and the jobs before it are done.
 export function startRun(agents: Record<string, IAgent>, username: string, task: Task) {
     if (!(task in LABELS)) throw new Error('Unknown task');
+    // Posting tasks put approved drafts into the queue as publish jobs.
+    if (task === 'post' || task === 'postComments') {
+        const n = task === 'post' ? postCarousel(agents, username) : postComments(agents, username);
+        runs[username] = { task, running: false, message: task === 'post' ? `Post carousel: queued a carousel of ${n}` : `Post comments: queued ${n} comment${n > 1 ? 's' : ''}` };
+        return runs[username];
+    }
+    const makePlan = PLANS[task];
     return enqueue(agents, username, { key: 'run:' + task, label: LABELS[task], run: async () => {
         runs[username] = { task, running: true, message: `${LABELS[task]}…` };
         try {
             const { tool } = await importEsm('@anthropic-ai/claude-agent-sdk');
             const page = agents[username].page;
             const persona = (await settings.getSettings(username)).persona.trim() || '(none set; infer it from the account itself)';
-            const plan = PLANS[task]({ tool, page, username, read: new Set<string>() });
-            const outcome = await runGoal(agents, username, `${plan.goal}\n\nPersona of @${username}: ${persona}`, plan.turns,
-                { tools: plan.tools, instructions: `${plan.rules} ${READ_ONLY}` });
+            const plan = makePlan({ tool, page, username, read: new Set<string>() });
+            const notes = store.notes(username).text;
+            const learned = notes ? `\n\nWhat the owner of @${username} wants, learned from their decisions (follow it): ${notes}` : '';
+            const outcome = await runGoal(agents, username, `${plan.goal}\n\nPersona of @${username}: ${persona}${learned}`, plan.turns,
+                { tools: plan.tools, instructions: `${plan.rules} ${READ_ONLY}`, model: plan.model });
             runs[username] = { task, running: false, message: `${LABELS[task]}: ${outcome.message}` };
         } catch (e: any) {
             runs[username] = { task, running: false, message: `${LABELS[task]}: ${e.message}` };
@@ -79,7 +89,10 @@ export function startRun(agents: Record<string, IAgent>, username: string, task:
 }
 
 interface Ctx { tool: any; page: Page; username: string; read: Set<string> }
-interface Plan { goal: string; turns: number; tools: any[]; rules: string }
+// model: left out, a run uses the goal agent's model (Sonnet), which finds memes and
+// drafts comments. Likes and follow suggestions matter least, so they use Haiku.
+interface Plan { goal: string; turns: number; tools: any[]; rules: string; model?: string }
+const LIGHT_MODEL = process.env.LIGHT_MODEL || 'haiku';
 
 // Tool whose errors go back to Claude as text instead of ending the run.
 const safe = (ctx: Ctx, name: string, description: string, shape: any, fn: (input: any) => Promise<any>) =>
@@ -106,24 +119,28 @@ function related(username: string) {
     return `Similar accounts found earlier: ${JSON.stringify(fromSuggestions)}. Posts found earlier: ${JSON.stringify(fromSources)}.`;
 }
 
-const PLANS: Record<Task, (ctx: Ctx) => Plan> = {
+const PLANS: Record<Exclude<Task, 'post' | 'postComments'>, (ctx: Ctx) => Plan> = {
     content: (ctx) => {
         const recent = store.list(ctx.username).slice(0, 25).map(t => ({ source: t.source, caption: t.caption, status: t.status }));
         return {
             turns: 65,
             rules: 'This is a read-only Instagram session: do not post, like, follow, comment or message. Only save local drafts through the tools.',
             goal: `Find about 4-6 worthwhile memes (pictures or reels) that @${ctx.username} could repost, and save each to the review queue with save_thread. ` +
-                `Each saved picture is its own item; the user later picks several, from any posts, to publish together as one carousel. ` +
+                `Each saved picture is its own item; the user approves the good ones, and approved items from any posts are later posted together as carousels of 5-10. ` +
                 `Look at this account's profile and several posts first, then find content through its following list, credited creators or Explore. ` +
                 `Open each post and look at it before saving. In a carousel, save only the slides worth reposting (next_slide between them). ` +
-                `For at most one still image where a modified version would be better (same template and premise, a different punchline), call request_edit with your idea; a separate editor makes it. ` +
+                `Every saved picture or reel also gets a modified version (same template and premise, a different punchline), made in the background by a separate editor: give your punchline idea as edit_idea, or leave it out to let the editor choose. For a reel only text that stays put the whole time (a caption bar) can change, not the audio. ` +
                 `Suggest a caption for each (an empty caption is fine). ${CAPTIONS}\nAlready in the queue (avoid repeats): ${JSON.stringify(recent)}\n` +
-                taste('drafts', store.history(ctx.username), ['posted', 'rejectedItems']),
+                taste('drafts', store.history(ctx.username), ['posted', 'rejectedItems', 'edits']),
             tools: [
                 readPage(ctx),
-                safe(ctx, 'save_thread', 'Save the visible image or reel of the open post to the review queue as one item (returns its id as threadId). For more carousel slides, next_slide and call again. Does not publish.',
-                    { caption: z.string().max(2200), note: z.string().max(1000) },
-                    async i => capture(ctx.page, ctx.username, i.caption, i.note)),
+                safe(ctx, 'save_thread', 'Save the visible image or reel of the open post to the review queue as one item (returns its id as threadId). It also gets a modified version, made in the background. For more carousel slides, next_slide and call again. Does not publish.',
+                    { caption: z.string().max(2200), note: z.string().max(1000), edit_idea: z.string().max(500).optional() },
+                    async i => {
+                        const t = await capture(ctx.page, ctx.username, i.caption, i.note);
+                        if (t.media[0]) startEdit(ctx.username, t.id, undefined, i.edit_idea ?? '', 'run');
+                        return t;
+                    }),
                 safe(ctx, 'next_slide', 'Advance one slide within the open post carousel.', {}, async () => {
                     const scope = ctx.page.locator('[role=dialog]').last();
                     const article = await scope.count() ? scope : ctx.page.locator('article').first();
@@ -131,15 +148,13 @@ const PLANS: Record<Task, (ctx: Ctx) => Plan> = {
                     if (!await next.count()) throw new Error('No carousel next button');
                     await next.click(); await ctx.page.waitForTimeout(1000); return 'Advanced; observe before saving';
                 }),
-                safe(ctx, 'request_edit', "Ask the image editor (Claude, working separately) to make a modified version of a saved item's image: same template, a different punchline. Give the idea; it runs in the background.",
-                    { threadId: z.string(), idea: z.string().min(5).max(500) },
-                    async i => { startEdit(ctx.username, i.threadId, undefined, i.idea); return 'Editing started; carry on.'; }),
             ],
         };
     },
 
     follows: (ctx) => ({
         turns: 60,
+        model: LIGHT_MODEL,
         rules: 'This is a read-only Instagram session: do not follow, like, post, comment or message. Only save suggestions through the tool.',
         goal: `Find up to 3 accounts @${ctx.username} should follow, for the user to follow by hand. Two ways to find them:\n` +
             `1. Similar content: through this account's following list, creators credited or tagged in its niche, or Explore.\n` +
@@ -199,6 +214,7 @@ const PLANS: Record<Task, (ctx: Ctx) => Plan> = {
         let liked = 0;
         return {
             turns: 60,
+            model: LIGHT_MODEL,
             rules: 'You may like posts only with like_post. Do not post, follow, comment, message or click anything else.',
             goal: `Like up to ${LIKES_PER_RUN} posts as @${ctx.username}: recent posts from accounts with similar content and posts in its home feed that fit the persona. ` +
                 `Open each post, read_page, then like_post. Go at a calm pace, spread likes across accounts (at most 2 per account), and skip ads and anything off-topic. ${related(ctx.username)}`,

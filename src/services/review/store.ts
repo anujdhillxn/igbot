@@ -9,13 +9,15 @@ import { Fingerprint, fingerprint, sameMeme } from './fingerprint';
 //   comments/<id>.json                comment drafts waiting for approval
 //   suggestions.json                  accounts to follow (followed only when the user clicks Follow)
 //   likes.json                        posts the likes run already liked
+//   notes.json                        what Claude learned from the user's decisions (the user can edit it)
 // Posted and rejected items, approved and rejected comments, and handled suggestions stay,
 // so history() can show runs what the user approved.
 // Nothing here goes to MongoDB.
 
 export const root = path.resolve(process.env.REVIEW_DIR || './media/review');
 
-export type Status = 'pending' | 'queued' | 'publishing' | 'published' | 'rejected' | 'uncertain';
+// pending → approved (by the user) → queued → publishing (by the posting schedule) → published, or uncertain.
+export type Status = 'pending' | 'approved' | 'queued' | 'publishing' | 'published' | 'rejected' | 'uncertain';
 export type Variant = 'original' | 'modified';
 export interface Media { id: string; file: string; kind: 'image' | 'video'; hash: string; fp?: Fingerprint; }
 // One found picture or reel (an "item"). Items from anywhere can be posted together
@@ -25,11 +27,15 @@ export interface Thread {
     slide?: number;          // its position in the source post's carousel, from 1
     media: Media[];          // exactly one
     modified?: { media: Media[]; note: string }; // an edited version of it; posting uses whichever is chosen
-    published?: Variant; post?: string;
+    published?: Variant; post?: string; // the version to post (chosen at approval), and the post it went out in
+    approvedAt?: string;
     draftCaption?: string;   // the suggested caption, kept when the user posted a different one
     seen?: Fingerprint[];    // kept after rejection (the files are deleted), so it isn't saved again
+    edits?: EditAttempt[];   // every request for a modified version, oldest first
     status: Status; version: number; createdAt: string; updatedAt: string; result?: string;
 }
+// One request for a modified version: who asked (the user, or a run's own idea), for what, and what came of it.
+export interface EditAttempt { by: 'user' | 'run'; instruction: string; at: string; made?: string; failed?: string }
 export type CommentOrigin = 'similar' | 'feed' | 'reply';
 export interface Comment {
     id: string; username: string;
@@ -39,6 +45,7 @@ export interface Comment {
     replyTo?: { author: string; text: string };
     text: string;
     draft?: string;           // the drafted text, kept when the user changed it before approving
+    approvedAt?: string;
     status: Status; version: number; createdAt: string; updatedAt: string; result?: string;
 }
 export type SuggestionStatus = 'pending' | 'followed' | 'dismissed';
@@ -148,25 +155,44 @@ export function setModified(t: Thread, replaceId: string, replacement: Media, no
     prune(t, before);
     return save(touch(t));
 }
-// Checks a post made of several items: 1-10 distinct pending items at their current
-// versions, each in the chosen variant. Returns them with the file to upload, in order.
-export function preparePost(username: string, picks: unknown, caption: unknown) {
-    if (!Array.isArray(picks) || picks.length < 1 || picks.length > 10) throw new Error('Pick 1 to 10 items for the post');
-    if (typeof caption !== 'string' || caption.length > 2200) throw new Error('Caption must be at most 2,200 characters');
-    const ids = picks.map((p: any) => p?.id);
-    if (new Set(ids).size !== ids.length) throw new Error('Each item can be in the post only once');
-    return picks.map((p: any) => {
-        const t = get(username, String(p.id));
-        checkPending(t, p.version, 'posted');
-        const variant: Variant = p.variant === 'modified' ? 'modified' : 'original';
-        const media = variantMedia(t, variant)[0];
-        return { item: t, variant, media, file: path.join(threadDir(username, t.id), media.file) };
-    });
+// Records an edit request's outcome. Not a change to the draft itself, so its version stays.
+export function logEdit(username: string, id: string, attempt: Omit<EditAttempt, 'at'>) {
+    const t = get(username, id);
+    t.edits = [...(t.edits || []), { ...attempt, at: now() }].slice(-20);
+    return save(t);
 }
-// Marks an item as going out in a post with this caption, keeping the suggested caption if it differs.
-export function setPosted(t: Thread, variant: Variant, post: string, caption: string) {
+// Approving only marks an item, in the chosen version and with this caption; the posting
+// schedule puts approved items into carousels later.
+export function approve(username: string, id: string, version: unknown, variant: unknown, caption: unknown) {
+    const t = get(username, id);
+    checkPending(t, version, 'approved');
+    if (typeof caption !== 'string' || caption.length > 2200) throw new Error('Caption must be at most 2,200 characters');
+    const v: Variant = variant === 'modified' ? 'modified' : 'original';
+    variantMedia(t, v); // throws if there is no modified version
     if (t.draftCaption === undefined && t.caption !== caption) t.draftCaption = t.caption;
-    return Object.assign(t, { published: variant, post, caption });
+    Object.assign(t, { caption, published: v, status: 'approved', approvedAt: now() });
+    return save(touch(t));
+}
+export function unapprove(username: string, id: string, version: unknown) {
+    const t = get(username, id);
+    checkApproved(t, version);
+    t.status = 'pending'; delete t.published; delete t.approvedAt;
+    return save(touch(t));
+}
+export function checkApproved(x: { status: Status; version: number }, version: unknown) {
+    if (x.status !== 'approved') throw new Error('Only approved drafts can be unapproved');
+    if (x.version !== version) throw new Error('Draft changed. Reload and try again.');
+}
+// Approved items, next to go out first: oldest approval first.
+const byApproval = (a: { approvedAt?: string; createdAt: string }, b: { approvedAt?: string; createdAt: string }) =>
+    (a.approvedAt || '').localeCompare(b.approvedAt || '') || a.createdAt.localeCompare(b.createdAt);
+export const approvedItems = (username: string) => list(username).filter(t => t.status === 'approved').sort(byApproval);
+export const approvedComments = (username: string) => listComments(username).filter(c => c.status === 'approved')
+    .sort((a, b) => (a.approvedAt || '').localeCompare(b.approvedAt || '') || a.createdAt.localeCompare(b.createdAt));
+// Marks an item as going out in a post. Each item keeps its own caption; the post uses
+// its first item's (see postCarousel), and history() reads it back from that item.
+export function setPosted(t: Thread, variant: Variant, post: string) {
+    return Object.assign(t, { published: variant, post });
 }
 export function reject(username: string, id: string, version: unknown) {
     const t = get(username, id);
@@ -207,6 +233,18 @@ export function editComment(username: string, id: string, version: unknown, text
     c.text = checkCommentText(text);
     return saveComment(touch(c));
 }
+// Saves the edit and marks the comment approved; the comment schedule posts it later.
+export function approveComment(username: string, id: string, version: unknown, text: unknown) {
+    const c = editComment(username, id, version, text);
+    Object.assign(c, { status: 'approved', approvedAt: now() });
+    return saveComment(touch(c));
+}
+export function unapproveComment(username: string, id: string, version: unknown) {
+    const c = getComment(username, id);
+    checkApproved(c, version);
+    c.status = 'pending'; delete c.approvedAt;
+    return saveComment(touch(c));
+}
 export function rejectComment(username: string, id: string, version: unknown) {
     const c = getComment(username, id);
     checkPending(c, version, 'rejected');
@@ -216,14 +254,19 @@ export function rejectComment(username: string, id: string, version: unknown) {
 
 // ---- shared publish bookkeeping ----
 
-// Approved and waiting in the account's job queue; back to pending if taken out before it starts.
+// Back to approved: it goes out with a later post (a carousel picks its items afresh).
+function backToApproved<T extends Thread | Comment>(x: T) { x.status = 'approved'; if ('post' in x) delete x.post; return x; }
+// In the account's job queue; back to approved if taken out before it starts.
 export function markQueued<T extends Thread | Comment>(x: T) { x.status = 'queued'; delete x.result; return touch(x); }
-export function unqueue<T extends Thread | Comment>(x: T, why = 'Taken out of the queue before it was posted.') { x.status = 'pending'; x.result = why; return touch(x); }
+export function unqueue<T extends Thread | Comment>(x: T, why = 'Taken out of the queue before it was posted; still approved.') { backToApproved(x).result = why; return touch(x); }
 export function markPublishing<T extends Thread | Comment>(x: T) { x.status = 'publishing'; return touch(x); }
-// After a publish attempt: done → published; never started → back to pending; anything else → uncertain.
+// After a publish attempt: done → published; never started → back to approved; anything else → uncertain.
 export function finishPublishing<T extends Thread | Comment>(x: T, outcome: { status: string; steps?: string[]; message: string } | Error) {
-    if (outcome instanceof Error) { x.status = 'uncertain'; x.result = outcome.message; }
-    else { x.status = outcome.status === 'done' ? 'published' : outcome.steps?.length === 0 ? 'pending' : 'uncertain'; x.result = outcome.message; }
+    if (outcome instanceof Error) x.status = 'uncertain';
+    else if (outcome.status === 'done') x.status = 'published';
+    else if (outcome.steps?.length === 0) backToApproved(x);
+    else x.status = 'uncertain';
+    x.result = outcome.message;
     return touch(x);
 }
 // After checking Instagram by hand, the user settles an uncertain publish either way.
@@ -231,14 +274,14 @@ export function resolve<T extends Thread | Comment>(x: T, version: unknown, post
     if (x.status !== 'uncertain') throw new Error('Only uncertain drafts can be resolved');
     if (x.version !== version) throw new Error('Draft changed. Reload and try again.');
     if (posted !== true && posted !== false) throw new Error('Say whether it was posted');
-    x.status = posted ? 'published' : 'pending';
-    x.result = posted ? 'Marked as posted after checking Instagram.' : undefined;
+    if (posted) x.status = 'published'; else backToApproved(x);
+    x.result = posted ? 'Marked as posted after checking Instagram.' : 'Not posted; still approved, so it goes out with a later post.';
     return touch(x);
 }
 export function recoverPublishing() {
     if (!fs.existsSync(root)) return;
     const note = 'Server restarted during publishing. Check Instagram before retrying.';
-    const queuedNote = 'Server restarted before this was posted; it is back in review.';
+    const queuedNote = 'Server restarted before this was posted; still approved, so it goes out with a later post.';
     for (const dir of fs.readdirSync(root, { withFileTypes: true }).filter(x => x.isDirectory())) {
         for (const t of list(dir.name)) if (t.status === 'publishing') { t.status = 'uncertain'; t.result = note; save(t); }
         for (const c of listComments(dir.name)) if (c.status === 'publishing') { c.status = 'uncertain'; c.result = note; saveComment(c); }
@@ -285,29 +328,60 @@ export const likesSince = (username: string, ms: number) => likes(username).filt
 // ---- what the user approved ----
 
 // The user's earlier decisions for one account, newest first, so runs can follow its taste.
-// Built from the queue itself: approved means posted, queued, being posted or waiting to be checked.
-const approved = (s: Status) => s === 'published' || s === 'queued' || s === 'publishing' || s === 'uncertain';
+// Built from the queue itself: approved means approved (waiting for the posting schedule), queued, being posted, posted or waiting to be checked.
+const approved = (s: Status) => s === 'approved' || s === 'published' || s === 'queued' || s === 'publishing' || s === 'uncertain';
 const clip = (x: string | undefined, n = 200) => x && x.length > n ? x.slice(0, n) + '…' : x;
 const newest = <T extends { updatedAt: string }>(a: T, b: T) => b.updatedAt.localeCompare(a.updatedAt);
 export function history(username: string, n = 15) {
-    const items = list(username).sort(newest), posts = new Map<string, any>();
-    for (const t of items.filter(t => approved(t.status) && t.published)) {
-        const key = t.post || t.id;
-        if (posts.has(key)) { posts.get(key).items++; continue; }
-        posts.set(key, {
-            caption: t.caption, ...(t.draftCaption !== undefined ? { suggested: t.draftCaption } : {}),
-            about: clip(t.note), ...(t.published === 'modified' ? { modified: clip(t.modified?.note) } : {}), items: 1,
-        });
-    }
+    const items = list(username).sort(newest), groups = new Map<string, Thread[]>();
+    for (const t of items.filter(t => approved(t.status) && t.published)) groups.set(t.post || t.id, [...(groups.get(t.post || t.id) || []), t]);
+    // A carousel went out with its first item's caption; the other items' captions weren't used.
+    const posts = [...groups.values()].map(g => {
+        const first = [...g].sort(byApproval)[0];
+        return {
+            caption: first.caption, ...(first.draftCaption !== undefined ? { suggested: first.draftCaption } : {}),
+            about: clip(first.note), ...(first.published === 'modified' ? { modified: clip(first.modified?.note) } : {}), items: g.length,
+        };
+    });
     const comments = listComments(username).sort(newest), handled = suggestions(username).filter(x => x.status !== 'pending')
         .sort((a, b) => (b.handledAt || '').localeCompare(a.handledAt || ''));
     const follow = (status: SuggestionStatus) => handled.filter(x => x.status === status).slice(0, n).map(x => ({ username: x.username, reason: clip(x.reason) }));
     return {
-        posted: [...posts.values()].slice(0, n),
+        posted: posts.slice(0, n),
         rejectedItems: items.filter(t => t.status === 'rejected').slice(0, n).map(t => ({ about: clip(t.note), caption: t.caption })),
         approvedComments: comments.filter(c => approved(c.status)).slice(0, n)
             .map(c => ({ text: c.text, ...(c.draft !== undefined ? { suggested: c.draft } : {}), on: clip(c.context) })),
         rejectedComments: comments.filter(c => c.status === 'rejected').slice(0, n).map(c => ({ text: c.text, on: clip(c.context) })),
         followed: follow('followed'), dismissed: follow('dismissed'),
+        // Modified versions asked for, in order: several on one picture mean the earlier ones missed.
+        edits: items.filter(t => t.edits?.length).slice(0, n).map(t => ({
+            about: clip(t.note),
+            tries: t.edits!.map(e => ({ by: e.by, asked: clip(e.instruction, 150) || '(nothing specific)', ...(e.made ? { made: clip(e.made, 150) } : { failed: clip(e.failed, 150) }) })),
+            outcome: t.status === 'rejected' ? 'rejected' : approved(t.status) && t.published ? (t.published === 'modified' ? 'posted the last modified version' : 'posted the original') : 'not decided yet',
+        })),
     };
 }
+
+// ---- notes: what Claude learned from the decisions above ----
+
+export const NOTES_MAX = 4000;
+export interface Notes { text: string; updatedAt: string | null; by: 'claude' | 'user' | null }
+const notesFile = (username: string) => path.join(accountDir(username), 'notes.json');
+export const notes = (username: string): Notes => read(notesFile(username), { text: '', updatedAt: null, by: null });
+export function saveNotes(username: string, text: unknown, by: 'claude' | 'user') {
+    if (typeof text !== 'string' || text.length > NOTES_MAX) throw new Error(`Notes must be at most ${NOTES_MAX.toLocaleString()} characters`);
+    const saved: Notes = { text: text.trim(), updatedAt: now(), by };
+    write(notesFile(username), saved); return saved;
+}
+// How many decisions the user made after `since`: items approved or rejected, comments approved or
+// rejected, suggestions handled, and modified versions asked for.
+export function decisionsSince(username: string, since: string | null) {
+    const after = (x?: string) => !!x && (!since || x > since), done = (s: Status) => approved(s) || s === 'rejected';
+    const items = list(username);
+    return items.filter(t => done(t.status) && after(t.updatedAt)).length
+        + items.flatMap(t => t.edits || []).filter(e => e.by === 'user' && after(e.at)).length
+        + listComments(username).filter(c => done(c.status) && after(c.updatedAt)).length
+        + suggestions(username).filter(s => s.status !== 'pending' && after(s.handledAt)).length;
+}
+export const accounts = () => fs.existsSync(root)
+    ? fs.readdirSync(root, { withFileTypes: true }).filter(d => d.isDirectory()).map(d => d.name) : [];

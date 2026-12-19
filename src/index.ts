@@ -9,6 +9,7 @@ import reviewRouter from "./routes/review";
 import { startMonitorServer } from "./services/monitor";
 import { startSchedule } from "./services/schedule";
 import { startQueue } from "./services/review/queue";
+import { startNotes } from "./services/review/notes";
 
 const app = express();
 app.use(express.json());
@@ -32,6 +33,7 @@ const server = http.createServer(app);
 startMonitorServer(server, app.locals.agents);
 startSchedule(app.locals.agents);
 startQueue(app.locals.agents);
+startNotes();
 
 const port = process.env.PORT || "5000";
 server.listen(port, () => console.log(`Server running on port ${port}`));

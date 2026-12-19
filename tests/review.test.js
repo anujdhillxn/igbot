@@ -45,7 +45,7 @@ const { chromium } = require('playwright');
   app.get('/monitor', (_req, res) => res.sendFile(path.resolve('src/public/monitor.html')));
   // Stub agent list and start/stop, so the monitor's controls can be exercised.
   const agentState = { status: 'STOPPED' }, agentCalls = [];
-  app.get('/agents', (_req, res) => res.json([{ username: 'testaccount', status: agentState.status, headless: null, url: null }]));
+  app.get('/agents', (_req, res) => res.json([{ username: 'testaccount', status: agentState.status, url: null }]));
   app.post('/agents/start', async (req, res) => {
     agentCalls.push(['start', req.body]); await new Promise(r => setTimeout(r, 300));
     if (agentState.failNext) { agentState.failNext = false; return res.status(400).json('Error while starting agent.'); }
@@ -66,7 +66,7 @@ const { chromium } = require('playwright');
     assert.equal(docs.testaccount.persona, 'casual cat memes');
     let r = await api('/schedule', 'PUT', { schedule: { content: '0 10,19 * * *', likes: '  30  21 * * 1-5 ' } });
     assert.equal(r.status, 200);
-    assert.deepEqual(docs.testaccount.schedule, { content: '0 10,19 * * *', comments: '', follows: '', likes: '30 21 * * 1-5' });
+    assert.deepEqual(docs.testaccount.schedule, { content: '0 10,19 * * *', comments: '', follows: '', likes: '30 21 * * 1-5', post: '', postComments: '' });
     assert(r.data.nextRuns.content && r.data.nextRuns.comments === null);
     for (const bad of [{ content: '99 * * * *' }, { content: '0 0 * * * *' }, { likes: 5 }, 'nope'])
       assert.equal((await api('/schedule', 'PUT', { schedule: bad })).status, 400, JSON.stringify(bad));
@@ -94,51 +94,68 @@ const { chromium } = require('playwright');
     assert.equal((await sharp(path.join(store.threadDir('testaccount', t.id), t.modified.media[0].file)).metadata()).height, 480, 'the panel Claude added is kept');
     const firstModified = t.modified.media[0];
     await api(`/threads/${t.id}/edit`, 'POST', { instruction: 'another joke' }); await waitEdit(t.id);
+    assert.deepEqual(editCalls.at(-1).earlier, [{ asked: 'different joke', made: 'different joke' }], 'asking again shows Claude the version that missed');
     t = store.get('testaccount', t.id);
     assert(!exists(t, firstModified), 'replacing the modified version deletes the old file'); assert(exists(t, t.media[0]));
     assert.equal((await fetch(`${base}/review/testaccount/threads/${t.id}/media/${t.modified.media[0].id}`)).status, 200);
     await api(`/threads/${t.id}/edit`, 'POST', { instruction: 'fail' });
     assert.equal((await waitEdit(t.id)).message, 'Edit failed: cannot edit this one');
     assert.equal(store.get('testaccount', t.id).modified.media[0].id, t.modified.media[0].id, 'a failed edit keeps the last modified version');
+    assert.deepEqual(store.get('testaccount', t.id).edits.map(e => [e.by, e.instruction, e.made || 'failed: ' + e.failed]),
+      [['user', 'different joke', 'different joke'], ['user', 'another joke', 'another joke'], ['user', 'fail', 'failed: cannot edit this one']], 'every request is logged');
+    assert.equal(store.get('testaccount', t.id).version, t.version, 'logging an edit leaves the draft version alone');
     assert.equal((await api(`/threads/${t.id}/edit`, 'POST', { instruction: 'x'.repeat(501) })).status, 400);
     assert.equal((await api(`/threads/${t.id}/edit`, 'POST', { mediaId: 'nope' })).status, 400);
 
-    // Posts: items from different posts go out together, in the chosen order and versions.
+    // Approving only marks an item; Post carousel posts 5-10 approved items, oldest approval first.
     const slide2 = item(jpg2, 'https://www.instagram.com/p/elsewhere/', 'from elsewhere', 2);
-    const post = (items, caption = '') => api('/posts', 'POST', { items, caption });
-    for (const bad of [[], 'x', Array(11).fill({ id: t.id, version: t.version }), [{ id: t.id, version: t.version }, { id: t.id, version: t.version }]])
-      assert.equal((await post(bad)).status, 400, JSON.stringify(bad).slice(0, 60));
-    assert.equal((await post([{ id: t.id, version: t.version - 1 }])).status, 400, 'stale version');
-    assert.equal((await post([{ id: slide2.id, version: slide2.version, variant: 'modified' }])).status, 400, 'no modified version');
-    assert.equal((await post([{ id: '00000000-0000-0000-0000-000000000000', version: 1 }])).status, 404);
-    assert.equal((await post([{ id: t.id, version: t.version }], 'x'.repeat(2201))).status, 400);
-    r = await post([{ id: slide2.id, version: slide2.version }, { id: t.id, version: t.version, variant: 'modified' }], 'dump #1');
-    assert.equal(r.status, 202); assert.equal(r.data.length, 2);
-    assert.equal(store.get('testaccount', t.id).status, 'publishing'); assert.equal(store.get('testaccount', slide2.id).status, 'publishing');
+    const cur = (x) => store.get('testaccount', x.id);
+    const approve = (x, body = {}) => api(`/threads/${x.id}/approve`, 'POST', { version: cur(x).version, caption: cur(x).caption, ...body });
+    const goalBefore = lastGoal;
+    assert.equal((await approve(t, { version: t.version - 1 })).status, 400, 'stale version');
+    assert.equal((await approve(slide2, { variant: 'modified' })).status, 400, 'no modified version');
+    assert.equal((await approve(t, { caption: 'x'.repeat(2201) })).status, 400);
+    assert.equal((await api('/threads/00000000-0000-0000-0000-000000000000/approve', 'POST', { version: 1, caption: '' })).status, 404);
+    r = await approve(t, { variant: 'modified', caption: 'dump #1' });
+    assert.equal(r.status, 200); assert.equal(r.data.status, 'approved'); assert.equal(r.data.published, 'modified'); assert.equal(r.data.draftCaption, 'old caption');
+    assert.equal(lastGoal, goalBefore, 'approving posts nothing'); assert.deepEqual(queue.jobs('testaccount'), []);
+    assert.equal((await approve(t)).status, 400, 'already approved');
+    r = await api(`/threads/${t.id}/unapprove`, 'POST', { version: r.data.version }); assert.equal(r.data.status, 'pending');
+    assert.equal((await api(`/threads/${t.id}/unapprove`, 'POST', { version: r.data.version })).status, 400, 'only approved items');
+    await approve(t, { variant: 'modified', caption: 'dump #1' }); await approve(slide2);
+    r = await api('/run/post', 'POST'); assert.equal(r.status, 400); assert.match(r.data.message, /2 approved; a carousel needs at least 5/);
+    const extra = [];
+    for (const b of [0.95, 0.9, 0.85]) { const x = item(await sharp(jpg).modulate({ brightness: b }).toBuffer()); extra.push(x); await approve(x); }
+    const realRandom = Math.random; Math.random = () => 0.99; // asks for 10; only 5 are approved
+    r = await api('/run/post', 'POST'); Math.random = realRandom;
+    assert.equal(r.status, 202); assert.match(r.data.message, /carousel of 5/);
+    for (const x of [t, slide2, ...extra]) assert.equal(cur(x).status, 'publishing');
     const files = JSON.parse(lastGoal.match(/exact order: (\[[^\]]*\])/)[1]).map(f => path.basename(f));
-    assert.deepEqual(files, [slide2.media[0].file, t.modified.media[0].file], 'both files, in order, modified version of the second');
-    assert(lastGoal.includes('carousel post of 2 items') && lastGoal.includes('ONE carousel') && lastGoal.includes('"dump #1"'));
-    assert.equal((await post([{ id: t.id, version: store.get('testaccount', t.id).version }])).status, 400, 'already publishing');
+    assert.deepEqual(files, [cur(t).modified.media[0].file, slide2.media[0].file, ...extra.map(x => x.media[0].file)], 'oldest approval first, in the approved version');
+    assert(lastGoal.includes('ONE carousel') && lastGoal.includes('"dump #1"'), 'the first item\'s caption');
     finish({ status: 'done', message: 'Confirmed', steps: ['x'] }); await settle();
-    for (const [id, v] of [[t.id, 'modified'], [slide2.id, 'original']]) {
-      const x = store.get('testaccount', id); assert.equal(x.status, 'published'); assert.equal(x.published, v); assert.equal(x.caption, 'dump #1');
-    }
-    assert.equal(store.get('testaccount', t.id).post, store.get('testaccount', slide2.id).post);
+    for (const x of [t, slide2, ...extra]) { assert.equal(cur(x).status, 'published'); assert.equal(cur(x).post, cur(t).post); }
+    assert.equal(cur(t).caption, 'dump #1'); assert.equal(cur(slide2).caption, 'from elsewhere', 'the other items keep their own captions');
+    assert.equal(cur(t).published, 'modified'); assert.equal(cur(slide2).published, 'original');
+    const { carouselSize } = require('../dist/services/review/publish');
+    assert.deepEqual([4, 5, 12, 12].map((n, i) => carouselSize(n, () => [0, 0, 0, 0.99][i])), [0, 5, 5, 10], '5 to 10, never more than approved');
 
-    // A single item; an uncertain post resolves all its items together.
-    const solo = item(await sharp(jpg).modulate({ brightness: 0.8 }).toBuffer());
-    await post([{ id: solo.id, version: solo.version }]); assert(lastGoal.includes('single-picture post') && !lastGoal.includes('ONE carousel'));
+    // Not started → still approved; unclear → uncertain, and the whole carousel resolves together.
+    const batch = [];
+    for (const b of [0.8, 0.75, 0.7, 0.65, 0.6]) { const x = item(await sharp(jpg).modulate({ brightness: b }).toBuffer()); batch.push(x); await approve(x); }
+    await api('/run/post', 'POST');
     finish({ status: 'failed', message: 'never started', steps: [] }); await settle();
-    assert.equal(store.get('testaccount', solo.id).status, 'pending', 'never started → back to pending');
-    const a = item(await sharp(jpg).modulate({ brightness: 0.7 }).toBuffer()), b = item(await sharp(jpg).modulate({ brightness: 0.6 }).toBuffer());
-    await post([{ id: a.id, version: a.version }, { id: b.id, version: b.version }]);
+    for (const x of batch) { assert.equal(cur(x).status, 'approved', 'never started → still approved'); assert.equal(cur(x).post, undefined); }
+    await api('/run/post', 'POST');
     finish({ status: 'failed', message: 'unclear', steps: ['click'] }); await settle();
-    let ua = store.get('testaccount', a.id); assert.equal(ua.status, 'uncertain'); assert.equal(store.get('testaccount', b.id).status, 'uncertain');
-    assert.equal((await api(`/threads/${a.id}/resolve`, 'POST', { version: ua.version - 1, posted: true })).status, 400);
-    assert.equal(store.get('testaccount', b.id).status, 'uncertain', 'a refused resolve changes nothing');
-    assert.equal((await api(`/threads/${a.id}/resolve`, 'POST', { version: ua.version, posted: false })).data.status, 'pending');
-    assert.equal(store.get('testaccount', b.id).status, 'pending', 'its sibling is resolved too');
-    for (const x of [solo, a, b]) store.reject('testaccount', x.id, store.get('testaccount', x.id).version);
+    for (const x of batch) assert.equal(cur(x).status, 'uncertain');
+    const ua = cur(batch[0]);
+    assert.equal((await api(`/threads/${ua.id}/resolve`, 'POST', { version: ua.version - 1, posted: true })).status, 400);
+    assert.equal(cur(batch[1]).status, 'uncertain', 'a refused resolve changes nothing');
+    assert.equal((await api(`/threads/${ua.id}/resolve`, 'POST', { version: ua.version, posted: false })).data.status, 'approved');
+    for (const x of batch) assert.equal(cur(x).status, 'approved', 'not posted → the whole carousel is approved again');
+    for (const x of batch) { await api(`/threads/${x.id}/unapprove`, 'POST', { version: cur(x).version }); store.reject('testaccount', x.id, cur(x).version); }
+    delete require('../dist/services/review/tasks').runs.testaccount;
 
     const other = store.addMedia(store.create('testaccount', '', 'https://www.instagram.com/p/other/', ''), jpg, 'image', 'jpg');
     const otherFile = other.media[0];
@@ -151,14 +168,15 @@ const { chromium } = require('playwright');
     const reply = store.createComment('testaccount', { target: 'https://www.instagram.com/p/mine/', origin: 'reply', context: 'our post', replyTo: { author: 'fan1', text: 'lmao same' }, text: 'every day' });
     r = await api(`/comments/${c.id}`, 'PATCH', { version: c.version, text: 'he pays rent' }); assert.equal(r.data.text, 'he pays rent');
     assert.equal((await api(`/comments/${c.id}`, 'PATCH', { version: r.data.version, text: '  ' })).status, 400);
+    const goalBeforeComments = lastGoal;
     r = await api(`/comments/${c.id}/approve`, 'POST', { version: r.data.version, text: 'he pays rent' });
-    assert.equal(r.status, 202); assert(lastGoal.includes('https://www.instagram.com/p/abc/') && lastGoal.includes('"he pays rent"'));
-    r = await api(`/comments/${reply.id}/approve`, 'POST', { version: reply.version, text: 'every day' });
-    assert.equal(r.status, 202, 'a second publish queues'); assert.equal(r.data.status, 'queued');
-    assert.deepEqual(queue.jobs('testaccount').map(j => j.state), ['running', 'queued']);
-    assert(!lastGoal.includes('@fan1'), 'waits for the first publish');
+    assert.equal(r.status, 200); assert.equal(r.data.status, 'approved'); assert.equal(lastGoal, goalBeforeComments, 'approving posts nothing');
+    r = await api(`/comments/${reply.id}/approve`, 'POST', { version: reply.version, text: 'every day' }); assert.equal(r.data.status, 'approved');
+    r = await api('/run/postComments', 'POST'); assert.equal(r.status, 202); assert.match(r.data.message, /queued 2 comments/);
+    assert.deepEqual(queue.jobs('testaccount').map(j => j.state), ['running', 'queued'], 'one comment at a time, oldest approval first');
+    assert(lastGoal.includes('https://www.instagram.com/p/abc/') && lastGoal.includes('"he pays rent"'));
     finish({ status: 'failed', message: 'limit hit', steps: [] }); await settle();
-    assert.equal(store.getComment('testaccount', c.id).status, 'pending', 'never started → back to pending');
+    assert.equal(store.getComment('testaccount', c.id).status, 'approved', 'never started → still approved');
     assert.equal(store.getComment('testaccount', reply.id).status, 'publishing', 'the next job starts');
     assert(lastGoal.includes('@fan1') && lastGoal.includes('Reply'));
     finish({ status: 'failed', message: 'unclear', steps: ['click'] }); await settle();
@@ -167,7 +185,11 @@ const { chromium } = require('playwright');
     assert.equal((await api(`/comments/${u.id}/resolve`, 'POST', { version: u.version, posted: true })).data.status, 'published');
     u = store.getComment('testaccount', c.id); u.status = 'publishing'; store.saveComment(u); store.recoverPublishing();
     u = store.getComment('testaccount', c.id); assert.equal(u.status, 'uncertain');
-    assert.equal((await api(`/comments/${u.id}/resolve`, 'POST', { version: u.version, posted: false })).data.status, 'pending');
+    assert.equal((await api(`/comments/${u.id}/resolve`, 'POST', { version: u.version, posted: false })).data.status, 'approved');
+    u = store.getComment('testaccount', c.id);
+    assert.equal((await api(`/comments/${u.id}/unapprove`, 'POST', { version: u.version })).data.status, 'pending');
+    r = await api('/run/postComments', 'POST'); assert.equal(r.status, 400); assert.match(r.data.message, /No approved comments/);
+    delete require('../dist/services/review/tasks').runs.testaccount;
 
     // Follow suggestions: follow, dismiss, failure, never re-suggested once handled.
     const sug = (u) => store.suggest('testaccount', { username: u, reason: 'similar memes', evidence: ['https://www.instagram.com/p/x/'], checkedAt: new Date().toISOString() });
@@ -200,20 +222,48 @@ const { chromium } = require('playwright');
     app.locals.agents.testaccount.status = 'IDLE';
 
     // What the user approved: drafts are kept next to what was approved, and runs see it.
-    assert.equal(store.get('testaccount', slide2.id).draftCaption, 'from elsewhere', 'the suggested caption is kept when the posted one differs');
+    assert.equal(store.get('testaccount', slide2.id).draftCaption, undefined, 'posting in a carousel does not count as rewriting the other items\' captions');
     assert.equal(store.getComment('testaccount', c.id).draft, 'he lives there now', 'the drafted comment is kept once edited');
     assert.equal(store.getComment('testaccount', reply.id).draft, undefined, 'unchanged comments keep no draft');
     const h = store.history('testaccount');
-    assert.equal(h.posted.length, 1, 'one post of two items'); assert.equal(h.posted[0].caption, 'dump #1'); assert.equal(h.posted[0].items, 2);
-    assert(['old caption', 'from elsewhere'].includes(h.posted[0].suggested));
-    assert.equal(h.rejectedItems.length, 4);
+    assert.equal(h.posted.length, 1, 'one carousel of five items'); assert.equal(h.posted[0].caption, 'dump #1'); assert.equal(h.posted[0].items, 5);
+    assert('suggested' in h.posted[0], 'the suggested caption is kept when the posted one differs');
+    assert.equal(h.rejectedItems.length, 6);
     assert.deepEqual(h.approvedComments.map(x => x.text), ['every day'], 'pending comments are not approved yet');
     assert.deepEqual(h.followed.map(x => x.username).sort(), ['catpage', 'privatepage']); assert.deepEqual(h.dismissed.map(x => x.username), ['dogpage']);
     const nope = store.createComment('testaccount', { target: 'https://www.instagram.com/p/nope/', origin: 'feed', context: 'dog in a hat', text: 'this is so me fr' });
     store.rejectComment('testaccount', nope.id, nope.version);
     assert.deepEqual(store.history('testaccount').rejectedComments, [{ text: 'this is so me fr', on: 'dog in a hat' }]);
+    const tried = store.history('testaccount').edits.find(e => e.tries.length === 3);
+    assert.equal(tried.outcome, 'posted the last modified version'); assert.equal(tried.tries[1].asked, 'another joke');
+
+    // Notes: Claude rewrites them from the decisions once enough piled up; the owner can edit them.
+    {
+      const notes = require('../dist/services/review/notes');
+      let notesPrompt; notes.writer.run = async (p) => { notesPrompt = p; await new Promise(r => setTimeout(r, 50)); return '  - Posts: cats only\n'; };
+      const waitNotes = async () => { for (let i = 0; i < 100 && notes.notesState.testaccount?.running; i++) await new Promise(r => setTimeout(r, 25)); };
+      let n = (await api('')).data.notes;
+      assert.equal(n.text, ''); assert.equal(n.updatedAt, null); assert(n.since >= notes.NOTES_EVERY, `enough decisions so far (${n.since})`);
+      assert.deepEqual(notes.checkNotes(['testaccount']), ['testaccount']);
+      assert.equal((await api('/notes/refresh', 'POST')).status, 400, 'one rewrite at a time');
+      await waitNotes();
+      n = (await api('')).data.notes;
+      assert.equal(n.text, '- Posts: cats only'); assert.equal(n.by, 'claude'); assert.equal(n.since, 0); assert.equal(n.state, null);
+      assert(notesPrompt.includes('"edits":') && notesPrompt.includes('another joke') && notesPrompt.includes('casual cat memes'), 'Claude sees edits and the persona');
+      assert.deepEqual(notes.checkNotes(['testaccount']), [], 'nothing new to learn from');
+      assert.equal((await api('/notes', 'PUT', { text: 'x'.repeat(4001) })).status, 400);
+      assert.equal((await api('/notes', 'PUT', { text: 'cats only, never dogs' })).data.by, 'user');
+      assert.equal((await api('/notes/refresh', 'POST')).status, 202); await waitNotes();
+      assert(notesPrompt.includes('(last edited by the owner by hand):\ncats only, never dogs'), 'a hand edit is marked');
+      notes.writer.run = async () => { throw new Error('usage limit'); };
+      await api('/notes/refresh', 'POST'); await waitNotes();
+      assert.match((await api('')).data.notes.state.message, /Couldn't update the notes: usage limit/);
+      assert.equal(store.notes('testaccount').text, '- Posts: cats only', 'a failed rewrite keeps the notes');
+      delete notes.notesState.testaccount;
+    }
     const goalFor = async (task) => { const before = lastGoal; assert.equal((await api(`/run/${task}`, 'POST')).status, 202); for (let i = 0; lastGoal === before && i < 200; i++) await new Promise(r => setTimeout(r, 25)); };
     await goalFor('comments');
+    assert(lastGoal.includes('learned from their decisions (follow it): - Posts: cats only'), 'runs follow the notes');
     assert(lastGoal.includes('"approvedComments":[{"text":"every day"') && lastGoal.includes('"rejectedComments":[{"text":"this is so me fr"'), 'the comment run sees earlier decisions');
     finish({ status: 'done', message: 'ok' }); await settle();
     await goalFor('follows');
@@ -224,25 +274,25 @@ const { chromium } = require('playwright');
     // The queue: a busy account queues everything in order; waiting jobs can be taken out.
     {
       app.locals.agents.testaccount.status = 'BUSY';
-      const q = item(await sharp(jpg).modulate({ brightness: 0.1 }).toBuffer());
+      let q = store.createComment('testaccount', { target: 'https://www.instagram.com/p/queued/', origin: 'feed', context: 'a queued comment', text: 'later' });
+      q = (await api(`/comments/${q.id}/approve`, 'POST', { version: q.version, text: 'later' })).data;
       assert.equal((await api('/run/content', 'POST')).status, 202);
       assert.equal((await api('/run/content', 'POST')).status, 400, 'the same run is not queued twice');
-      r = await post([{ id: q.id, version: q.version }], 'later');
-      assert.equal(r.status, 202); assert.equal(store.get('testaccount', q.id).status, 'queued');
-      assert.deepEqual((await api('')).data.queue.map(j => [j.label, j.state]), [['Find posts', 'queued'], ['Post: picture', 'queued']]);
+      assert.equal((await api('/run/postComments', 'POST')).status, 202); assert.equal(store.getComment('testaccount', q.id).status, 'queued');
+      assert.deepEqual((await api('')).data.queue.map(j => [j.label, j.state]), [['Find posts', 'queued'], ['Comment: “later”', 'queued']]);
       const [runJob, postJob] = queue.jobs('testaccount');
       assert.equal((await api(`/queue/${postJob.id}`, 'DELETE')).status, 200);
-      const back = store.get('testaccount', q.id); assert.equal(back.status, 'pending'); assert.match(back.result, /Taken out of the queue/);
+      const back = store.getComment('testaccount', q.id); assert.equal(back.status, 'approved'); assert.match(back.result, /Taken out of the queue/);
       assert.equal((await api(`/queue/${postJob.id}`, 'DELETE')).status, 404);
       app.locals.agents.testaccount.status = 'IDLE'; queue.pump(app.locals.agents, 'testaccount');
       assert.equal(queue.jobs('testaccount')[0].state, 'running', 'starts once the account is idle');
       assert.equal((await api(`/queue/${runJob.id}`, 'DELETE')).status, 400, 'a running job cannot be taken out');
       finish({ status: 'done', message: 'ok' }); await drained();
       delete require('../dist/services/review/tasks').runs.testaccount;
-      store.save(store.markQueued(store.get('testaccount', q.id))); store.recoverPublishing();
-      assert.equal(store.get('testaccount', q.id).status, 'pending', 'after a restart, what was queued is back in review');
-      assert.match(store.get('testaccount', q.id).result, /Server restarted before/);
-      store.reject('testaccount', q.id, store.get('testaccount', q.id).version);
+      store.saveComment(store.markQueued(store.getComment('testaccount', q.id))); store.recoverPublishing();
+      assert.equal(store.getComment('testaccount', q.id).status, 'approved', 'after a restart, what was queued is still approved');
+      assert.match(store.getComment('testaccount', q.id).result, /Server restarted before/);
+      q = store.unapproveComment('testaccount', q.id, store.getComment('testaccount', q.id).version); store.rejectComment('testaccount', q.id, q.version);
     }
 
     // Same-meme detection: copies match, a different punchline on the same template doesn't.
@@ -301,6 +351,47 @@ const { chromium } = require('playwright');
       await assert.rejects(s.drawText('  ', box), /No text/);
     }
 
+    // Reels: Claude edits one frame; the same boxes, text, crop and bands go on every frame, audio kept.
+    {
+      const video = require('../dist/services/review/video');
+      const near = (a, b, tol = 30) => a.every((v, i) => Math.abs(v - b[i]) <= tol);
+      const { execFileSync } = require('node:child_process');
+      const ffmpeg = fs.existsSync(path.join(os.homedir(), '.local/bin/ffmpeg')) ? path.join(os.homedir(), '.local/bin/ffmpeg') : 'ffmpeg';
+      // 2 s of a scene that changes colour, with a white caption bar fixed at the top, and a tone.
+      const reel = path.join(root, 'reel.mp4');
+      execFileSync(ffmpeg, ['-hide_banner', '-loglevel', 'error', '-f', 'lavfi', '-i', 'color=c=blue:s=320x240:d=1,format=yuv420p', '-f', 'lavfi', '-i', 'color=c=green:s=320x240:d=1,format=yuv420p',
+        '-f', 'lavfi', '-i', 'sine=frequency=440:duration=2', '-filter_complex', '[0:v][1:v]concat=n=2:v=1[s];[s]drawbox=x=0:y=0:w=320:h=50:color=white:t=fill[v]',
+        '-map', '[v]', '-map', '2:a', '-c:v', 'libx264', '-c:a', 'aac', '-shortest', reel]);
+      assert(Math.abs(await video.duration(reel) - 2) < 0.2, 'reads the length');
+      const s = await editor.EditSession.openVideo(reel);
+      assert.deepEqual(await s.size(), { width: 320, height: 240 }, 'one frame to edit');
+      await s.fill({ left: 0, top: 0, width: 320, height: 50 }, '#000000');
+      await s.drawText('new caption', { left: 10, top: 5, width: 300, height: 40 }, { stroke: 'none' });
+      await s.addPanel('bottom', 40, '#ffffff');
+      await s.crop({ left: 0, top: 0, width: 300, height: 280 });
+      const frames = await s.viewFrames();
+      assert.equal(frames.seconds.length, 4); assert((await sharp(frames.jpeg).metadata()).width > 1000, 'frames side by side');
+      const out = path.join(root, 'edited.mp4'); fs.writeFileSync(out, await s.renderVideo());
+      const px = async (seconds, x, y) => { const { data, info } = await sharp(await video.frameAt(out, seconds)).raw().toBuffer({ resolveWithObject: true }); const i = (y * info.width + x) * info.channels; return { at: [data[i], data[i + 1], data[i + 2]], size: [info.width, info.height] }; };
+      const early = await px(0.3, 5, 45), late = await px(1.7, 5, 45);
+      assert.deepEqual(early.size, [300, 280], 'cropped and banded like the frame');
+      assert(near(early.at, [0, 0, 0], 40) && near(late.at, [0, 0, 0], 40), 'the bar covers the old caption on every frame');
+      assert(near((await px(1.7, 150, 270)).at, [255, 255, 255], 40), 'the band is there');
+      assert(near((await px(0.3, 150, 150)).at, [0, 0, 255], 60) && near((await px(1.7, 150, 150)).at, [0, 128, 0], 60), 'the scene still plays underneath');
+      let report = ''; try { execFileSync(ffmpeg, ['-hide_banner', '-i', out], { stdio: 'pipe' }); } catch (e) { report = String(e.stderr); }
+      assert.match(report, /Audio: aac/, 'audio kept');
+      await assert.rejects((await editor.EditSession.fromBuffer(await sharp(jpg).png().toBuffer())).viewFrames(), /not a reel/);
+
+      // Through the queue: a saved reel gets a modified reel.
+      const t = store.addMedia(store.create('testaccount', 'reel caption', 'https://www.instagram.com/reel/abc/', 'a reel'), fs.readFileSync(reel), 'video', 'mp4');
+      editor.startEdit('testaccount', t.id, undefined, 'reel joke', 'run');
+      for (let i = 0; i < 400 && editor.edits[`testaccount/${t.id}`]; i++) await new Promise(r => setTimeout(r, 50));
+      assert.equal(editor.edits[`testaccount/${t.id}`], undefined, 'the edit finished');
+      const m = store.get('testaccount', t.id).modified;
+      assert.equal(m.media[0].kind, 'video'); assert.match(m.media[0].file, /\.mp4$/); assert.equal(m.note, 'Modified: reel joke');
+      store.reject('testaccount', t.id, store.get('testaccount', t.id).version);
+    }
+
     // Monitor UI.
     const p1 = item(await sharp(jpg).modulate({ brightness: 0.4 }).toBuffer(), 'https://www.instagram.com/p/another/', 'draft', 1);
     const p2 = item(await sharp(jpg).modulate({ brightness: 0.3 }).toBuffer(), 'https://www.instagram.com/p/another/', 'slide two', 2);
@@ -320,11 +411,12 @@ const { chromium } = require('playwright');
     agentState.failNext = true; await btn('Start').click();
     await page.locator('#agent-message.error', { hasText: 'Error while starting agent.' }).waitFor();
     assert.equal(await page.locator('#review-message').textContent(), '');
-    await page.getByLabel('headless').check(); await btn('Start').click();
+    await btn('Start').click();
     await btn('Starting…').first().waitFor(); await btn('Stop').waitFor();
-    assert.deepEqual(agentCalls[1], ['start', { username: 'testaccount', headless: true }]);
+    assert.deepEqual(agentCalls[1], ['start', { username: 'testaccount' }]);
     await page.waitForFunction(() => !document.querySelector('[data-run="content"]').disabled);
-    assert(await btn('Find posts').isVisible() && !(await btn('Start').isVisible()) && !(await page.getByLabel('headless').isVisible()));
+    assert(await btn('Find posts').isVisible() && !(await btn('Start').isVisible()));
+    assert.equal(await page.getByLabel('headless').count(), 0, 'no headless option');
     await page.locator('#info', { hasText: 'idle' }).waitFor();
     await page.locator('#agent-message:not(.error)', { hasText: 'Agent started.' }).waitFor();
     await btn('Stop').click(); await btn('Start').waitFor();
@@ -334,6 +426,8 @@ const { chromium } = require('playwright');
     assert(!(await page.getByLabel('Persona', { exact: true }).isVisible()), 'settings are tucked away');
     await tab('Settings').click();
     await page.waitForFunction(() => document.querySelector('#persona').value === 'casual cat memes');
+    assert.equal(await page.getByLabel('Notes', { exact: true }).inputValue(), '- Posts: cats only');
+    await page.locator('#notes-status', { hasText: 'Claude updated them' }).waitFor();
     await page.getByLabel('Persona', { exact: true }).fill('cats being weird'); await btn('Save persona').click();
     await page.locator('#persona-status', { hasText: 'Saved' }).waitFor(); assert.equal(docs.testaccount.persona, 'cats being weird');
     assert.equal(await page.getByLabel('Find posts', { exact: true }).inputValue(), '0 10,19 * * *');
@@ -347,40 +441,41 @@ const { chromium } = require('playwright');
     await tab('Posts').click();
     assert(!(await page.locator('#comments').isVisible()));
     assert.equal(await page.locator('#count-posts').textContent(), '3'); assert.equal(await page.locator('#count-comments').textContent(), '1');
-    const cardOf = (caption) => page.locator('#threads .card', { hasText: 'Suggested caption: ' + caption });
-    const c1 = cardOf('draft');
+    const cardOf = (x) => page.locator(`#threads .card[data-id="${x.id}"]`);
+    const c1 = cardOf(p1);
     await c1.getByText('Make a modified version').click(); await c1.getByLabel('What to change').fill('new punchline'); await c1.getByRole('button', { name: 'Ask Claude to edit' }).click();
-    await c1.getByText('Claude is editing the image', { exact: false }).waitFor();
+    await c1.getByText('Claude is editing', { exact: false }).waitFor();
     await c1.getByRole('button', { name: 'Show original' }).waitFor({ timeout: 15000 });
     assert.equal(editCalls.at(-1).instruction, 'new punchline'); assert(store.get('testaccount', p1.id).modified);
     await c1.getByText('slide 1 (2 saved from this post)').waitFor();
 
-    // Putting a post together: add both slides, add another post's picture, take one out, reorder, post.
-    assert(!(await page.locator('#compose').isVisible()));
-    await c1.getByRole('button', { name: 'Add all 2 from this post' }).click();
-    await page.locator('#compose', { hasText: 'carousel · 2' }).waitFor();
-    assert.equal(await page.getByLabel('Post caption').inputValue(), 'draft', 'caption starts from the first item');
-    await cardOf('other one').getByRole('button', { name: 'Add to post' }).click();
-    await page.locator('#compose', { hasText: 'carousel · 3' }).waitFor();
-    await page.getByRole('button', { name: 'Take item 2 out' }).click();
-    await page.getByRole('button', { name: 'Move item 2 left' }).click();
-    assert.equal(await cardOf('slide two').getByRole('button', { name: 'Add to post' }).count(), 1, 'taken out');
-    await page.getByLabel('Post caption').fill('ui dump');
-    await btn('Post these 2 together').click();
-    await page.locator('#compose').waitFor({ state: 'hidden' });
-    await page.locator('#queue li.running', { hasText: 'Post: carousel of 2' }).waitFor();
-    const uiFiles = JSON.parse(lastGoal.match(/exact order: (\[[^\]]*\])/)[1]).map(f => path.basename(f));
-    assert.deepEqual(uiFiles, [p3.media[0].file, store.get('testaccount', p1.id).modified.media[0].file], 'order and modified version kept');
-    assert(lastGoal.includes('"ui dump"'));
-    finish({ status: 'done', message: 'Confirmed', steps: ['x'] }); await settle();
+    // Approving: marks the item in the version showing, with the caption typed; nothing is posted.
+    assert.equal(await c1.getByLabel('Caption').inputValue(), 'draft');
+    await c1.getByLabel('Caption').fill('ui dump');
+    const goalBeforeUi = lastGoal;
+    await c1.getByRole('button', { name: 'Approve' }).click();
+    await c1.locator('.pill.approved').waitFor();
+    assert.equal(store.get('testaccount', p1.id).published, 'modified', 'the version showing'); assert.equal(store.get('testaccount', p1.id).caption, 'ui dump');
+    await cardOf(p3).getByRole('button', { name: 'Approve' }).click(); await cardOf(p3).locator('.pill.approved').waitFor();
+    assert.equal(lastGoal, goalBeforeUi, 'approving posts nothing');
     await page.locator('#count-posts', { hasText: '1' }).waitFor();
+    await page.locator('#posts-note', { hasText: '2 approved' }).waitFor();
+    assert.equal(await page.locator('#threads .card').first().getAttribute('data-id'), p2.id, 'what needs you comes first');
+    await cardOf(p3).getByRole('button', { name: 'Unapprove' }).click(); await cardOf(p3).getByRole('button', { name: 'Approve' }).waitFor();
+    await cardOf(p3).getByRole('button', { name: 'Approve' }).click(); await cardOf(p3).locator('.pill.approved').waitFor();
+
+    // The queue shows what the account is doing.
+    assert.equal((await api('/run/content', 'POST')).status, 202);
+    await page.locator('#queue li.running', { hasText: 'Find posts' }).waitFor();
+    finish({ status: 'done', message: 'ok' }); await drained(); delete require('../dist/services/review/tasks').runs.testaccount;
+    await page.locator('#queue li').waitFor({ state: 'detached' });
 
     // Comments tab.
     await tab('Comments').click();
     await page.getByLabel('Comment', { exact: true }).fill('rent is due'); await btn('Save edits').click();
     for (let i = 0; i < 20 && store.getComment('testaccount', c.id).text !== 'rent is due'; i++) await new Promise(r => setTimeout(r, 100));
     assert.equal(store.getComment('testaccount', c.id).text, 'rent is due');
-    await btn('Approve & post').waitFor();
+    await btn('Approve').waitFor();
     await page.locator('#panel-comments .show-done').check(); await page.locator('#panel-comments .pill.published').waitFor();
 
     // Follow tab: only open suggestions, with Follow and Dismiss.
@@ -397,7 +492,8 @@ const { chromium } = require('playwright');
     await tab('Posts').click(); await page.locator('#panel-posts .show-done').uncheck();
     await page.screenshot({ path: '/tmp/igbot-review-mobile.png', fullPage: true });
     await page.setViewportSize({ width: 1280, height: 900 }); await page.screenshot({ path: '/tmp/igbot-review-desktop.png' });
-    await btn('Reject').click(); await page.getByText('Nothing to review.', { exact: false }).waitFor();
+    await cardOf(p2).getByRole('button', { name: 'Reject' }).click(); await cardOf(p2).waitFor({ state: 'detached' });
+    assert.equal(await page.locator('#threads .card .pill.approved').count(), 2, 'approved items stay listed until posted');
     assert.deepEqual(errors, []);
     console.log('PASS: settings (persona, cron schedule), items, multi-item posts (order, versions, group resolve), Claude edits (stubbed) and editing tools (boxes, auto colour), modified versions, rejection, same-meme detection (copies, edits, rejected, backfill), follow suggestions (follow, dismiss, failure), comment drafts (dedupe, edit, approve, failed start, uncertain, resolve, restart recovery), approval history shown to runs, monitor UI (start/stop, tabs, settings, composing a post, follows) desktop/mobile.');
   } finally { if (browser) await browser.close(); await new Promise(r => server.close(r)); fs.rmSync(root, { recursive: true, force: true }); }

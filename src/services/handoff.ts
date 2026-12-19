@@ -61,9 +61,7 @@ export const handOff = (
 ) => {
     const agent = agents[username];
     agent.status = AgentStatus.NEEDS_HUMAN;
-    const where = agent.headless
-        ? `Open ${monitorUrl(username)} to solve it.`
-        : `Solve it in the Chrome window, or at ${monitorUrl(username)}.`;
+    const where = `Open ${monitorUrl(username)} to solve it.`;
     notify(`igbot: ${username} needs you`, `${reason} ${where}`);
 
     const started = Date.now();

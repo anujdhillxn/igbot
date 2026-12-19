@@ -28,7 +28,6 @@ export const stopAgent = async (
 export const startAgent = async (
     agents: Record<string, IAgent>,
     username: string,
-    headless: boolean,
     width: number,
     height: number
 ): Promise<IMessage> => {
@@ -43,7 +42,7 @@ export const startAgent = async (
     const browser = await chromium.launch({
         // Playwright's bundled Chromium has no H.264/AAC, so reels won't play.
         channel: process.env.BROWSER_CHANNEL || "chrome",
-        headless,
+        headless: true, // always: the monitor shows the browser
         // No --disable-gpu: Instagram's post creator needs WebGL after the crop
         // step ("Something went wrong" otherwise). Headless falls back to SwiftShader.
         args: [
@@ -69,7 +68,7 @@ export const startAgent = async (
     } catch (e) {
         console.log("Adblocker unavailable.", e);
     }
-    const agent: IAgent = { browser, context, page, status: AgentStatus.STARTING, headless };
+    const agent: IAgent = { browser, context, page, status: AgentStatus.STARTING };
     agents[username] = agent;
 
     try {
