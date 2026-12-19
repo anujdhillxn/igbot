@@ -63,25 +63,3 @@ export async function capture(page: Page, username: string, caption: string, not
     const image = await sharp(bytes).rotate().jpeg({ quality: 95 }).toBuffer();
     return store.addMedia(t, image, 'image', 'jpg');
 }
-
-// Makes the thread's modified version: one still image with new text on top (optionally
-// cropped first to remove the old text). The other slides stay as they are.
-export async function remix(username: string, id: string, mediaId: string, text: string, crop?: { left: number; top: number; width: number; height: number }) {
-    const t = store.get(username, id), media = t.media.find(x => x.id === mediaId);
-    if (!media || media.kind !== 'image') throw new Error('Choose a still image from the original post');
-    if (typeof text !== 'string' || !text.trim() || text.length > 240) throw new Error('Use 1–240 characters for the new meme text');
-    store.checkPending(t, t.version, 'modified');
-    let image = sharp(path.join(store.threadDir(username, id), media.file));
-    if (crop) image = image.extract(crop);
-    const content = await image.resize({ width: 1080 }).png().toBuffer();
-    const meta = await sharp(content).metadata();
-    const lines: string[] = []; let line = '';
-    for (const word of text.split(/\s+/)) { if ((line + ' ' + word).trim().length > 38 && line) { lines.push(line); line = ''; } line = (line + ' ' + word).trim(); }
-    if (line) lines.push(line);
-    const height = lines.length * 55 + 48;
-    const escape = (s: string) => s.replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&apos;' }[c]!));
-    const svg = Buffer.from(`<svg width="1080" height="${height}"><rect width="100%" height="100%" fill="white"/>${lines.map((l, i) => `<text x="35" y="${60 + i * 55}" fill="black" font-family="DejaVu Sans, sans-serif" font-size="43">${escape(l)}</text>`).join('')}</svg>`);
-    const bytes = await sharp({ create: { width: 1080, height: height + meta.height!, channels: 3, background: 'white' } })
-        .composite([{ input: svg, top: 0, left: 0 }, { input: content, top: height, left: 0 }]).jpeg({ quality: 95 }).toBuffer();
-    return store.setModified(t, media.id, store.writeMedia(t, bytes, 'image', 'jpg'), `Modified: ${text}`);
-}

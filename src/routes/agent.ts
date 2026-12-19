@@ -44,14 +44,15 @@ router.get("/status/:username", handle(async (req, res) => {
 
 // Body: { username, headless?, width?, height? }
 router.post("/start", handle(async (req, res) => {
-    const { message } = await startAgent(
+    const { code, message } = await startAgent(
         req.app.locals.agents,
         req.body.username,
         req.body.headless === true,
         req.body.width || 1280,
         req.body.height || 900
     );
-    res.json(message);
+    // 2 = waiting on a security check, which is a start, not a failure.
+    res.status(code === 1 ? 400 : 200).json(message);
 }));
 
 router.post("/stop", handle(async (req, res) => {

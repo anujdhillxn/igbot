@@ -2,7 +2,8 @@ import express, { Request, Response } from 'express';
 import path from 'path';
 import * as store from '../services/review/store';
 import * as settings from '../services/accountSettings';
-import { capture, remix } from '../services/review/collect';
+import { capture } from '../services/review/collect';
+import { editsFor, startEdit } from '../services/review/editor';
 import { busyReason, LABELS, LIKES_PER_DAY, publishing, runs, startRun } from '../services/review/tasks';
 import { runGoal } from '../services/goalAgent';
 import { Task } from '../models/account';
@@ -24,7 +25,7 @@ router.get('/:username', route(async (req, res) => {
         persona, schedule, nextRuns: settings.nextRuns(schedule), tasks: LABELS,
         threads: store.list(username), comments: store.listComments(username), suggestions: store.suggestions(username),
         likesToday: store.likesSince(username, 86400000), likesPerDay: LIKES_PER_DAY,
-        run: runs[username] || null,
+        run: runs[username] || null, edits: editsFor(username),
     });
 }));
 router.put('/:username/persona', route(async (req, res) => res.json(await settings.savePersona(req.params.username, req.body.text))));
@@ -72,9 +73,10 @@ router.patch('/:username/threads/:id', route((req, res) =>
 router.post('/:username/threads/:id/reject', route((req, res) => res.json(store.reject(req.params.username, req.params.id, req.body.version))));
 router.post('/:username/threads/:id/resolve', route((req, res) =>
     res.json(store.save(store.resolve(store.get(req.params.username, req.params.id), req.body.version, req.body.posted)))));
-// Body: { mediaId, text, crop? }: makes (or replaces) the thread's modified version.
-router.post('/:username/threads/:id/remix', route(async (req, res) =>
-    res.json(await remix(req.params.username, req.params.id, req.body.mediaId, req.body.text, req.body.crop))));
+// Body: { instruction?, mediaId? }. Claude edits the image in the background; the
+// result becomes (or replaces) the thread's modified version.
+router.post('/:username/threads/:id/edit', route((req, res) =>
+    res.status(202).json(startEdit(req.params.username, req.params.id, req.body.mediaId, req.body.instruction ?? ''))));
 // Body: as PATCH. Saves the edits, then posts exactly the chosen version.
 router.post('/:username/threads/:id/approve', route((req, res) => {
     checkCanPublish(req);

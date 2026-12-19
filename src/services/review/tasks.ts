@@ -5,7 +5,8 @@ import { AgentStatus, IAgent } from '../../types/logic';
 import { runGoal } from '../goalAgent';
 import * as settings from '../accountSettings';
 import * as store from './store';
-import { capture, postUrl, remix } from './collect';
+import { capture, postUrl } from './collect';
+import { startEdit } from './editor';
 
 // The four kinds of run. Each gives Claude the account's browser for reading
 // (goto, scroll, observe, read_page) plus only the tools its job needs:
@@ -97,7 +98,7 @@ const PLANS: Record<Task, (ctx: Ctx) => Plan> = {
             goal: `Find 2 worthwhile meme/reel posts that @${ctx.username} could repost, and save each to the review queue with save_thread. ` +
                 `Look at this account's profile and several posts first, then find content through its following list, credited creators or Explore. ` +
                 `Open each post and look at it before saving; save every carousel slide (next_slide, up to 10). ` +
-                `For at most one still image where it's a clear improvement, also make a modified version with remix_thread: same premise, a different punchline, then check it with preview_thread. ` +
+                `For at most one still image where a modified version would be better (same template and premise, a different punchline), call request_edit with your idea; a separate editor makes it. ` +
                 `Suggest a caption for each (an empty caption is fine). ${CAPTIONS}\nAlready in the queue (avoid repeats): ${JSON.stringify(recent)}`,
             tools: [
                 readPage(ctx),
@@ -111,17 +112,9 @@ const PLANS: Record<Task, (ctx: Ctx) => Plan> = {
                     if (!await next.count()) throw new Error('No carousel next button');
                     await next.click(); await ctx.page.waitForTimeout(1000); return 'Advanced; observe before saving';
                 }),
-                safe(ctx, 'remix_thread', "Give a saved thread a modified version: one still image with new text on top, optionally cropped first (source pixels) to remove the old text. Replaces any earlier modified version.",
-                    { threadId: z.string(), mediaId: z.string(), text: z.string().max(240), crop: z.object({ left: z.number().int().nonnegative(), top: z.number().int().nonnegative(), width: z.number().int().positive(), height: z.number().int().positive() }).optional() },
-                    async i => remix(ctx.username, i.threadId, i.mediaId, i.text, i.crop)),
-                ctx.tool('preview_thread', "Look at a saved image (original or modified).", { threadId: z.string(), mediaId: z.string() }, async (i: any) => {
-                    try {
-                        const t = store.get(ctx.username, i.threadId), m = store.findMedia(t, i.mediaId);
-                        if (!m || m.kind !== 'image') return json({ error: 'Image not found' });
-                        const fs = await import('fs'), path = await import('path');
-                        return { content: [{ type: 'image', data: fs.readFileSync(path.join(store.threadDir(ctx.username, t.id), m.file)).toString('base64'), mimeType: 'image/jpeg' }] };
-                    } catch (e: any) { return json({ error: e.message }); }
-                }),
+                safe(ctx, 'request_edit', "Ask the image editor (Claude, working separately) to make a modified version of a saved thread's image: same template, a different punchline. Give the idea; it runs in the background.",
+                    { threadId: z.string(), idea: z.string().min(5).max(500) },
+                    async i => { startEdit(ctx.username, i.threadId, undefined, i.idea); return 'Editing started; carry on.'; }),
             ],
         };
     },

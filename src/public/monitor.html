@@ -40,6 +40,8 @@
   #info b { color: var(--text); font-weight: 600; }
   #agent-controls { flex: none; }
   #agent-controls button { padding: 4px 12px; }
+  #agent-message { font-size: 12px; color: var(--muted); max-width: 46vw; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #agent-message.error { color: #f3a8a8; }
 
   /* layout */
   #workspace { display: grid; grid-template-columns: minmax(340px, 440px) minmax(0, 1fr); height: calc(100dvh - 78px); }
@@ -79,6 +81,7 @@
   .suggestion { padding: 10px 0; border-bottom: 1px solid var(--line); }
   .suggestion p { margin: 6px 0; }
   .empty-note { color: var(--muted); font-size: 13px; padding: 20px 4px; }
+  .working { color: #9bc3ff; } .error-text { color: #f3a8a8; }
 
   /* settings */
   #panel-settings h3 { margin: 18px 0 4px; font-size: 14px; }
@@ -102,6 +105,7 @@
   <div id="bar">
     <div id="info">loading…</div>
     <div id="agent-controls" class="row">
+      <span id="agent-message" role="status"></span>
       <label class="check" title="Run Chrome without a window; watch it here instead"><input type="checkbox" id="headless"> headless</label>
       <button id="start" class="primary">Start</button>
       <button id="stop">Stop</button>
@@ -153,7 +157,7 @@
   </aside>
   <section id="browser-panel" aria-label="Live browser">
     <img id="screen" tabindex="0" alt="Live account browser">
-    <div id="empty"><p id="empty-text"></p><button id="empty-start" class="primary">Start account</button></div>
+    <div id="empty"><p id="empty-text"></p></div>
   </section>
 </main>
 <script>
@@ -166,7 +170,7 @@
 
   // Which account: /monitor/<name>, or #<name>, or the first that needs you.
   let current = decodeURIComponent(location.hash.slice(1)) || (location.pathname.split("/")[2] || "");
-  let accounts = [], agentMessage = "";
+  let accounts = [], agentMessage = { text: "", error: false }, agentMessageTimer;
   const starting = new Set();
   let loadedAccount = null, reviewData = null, reviewRequest = 0, dirtyPersona = false, dirtySchedule = false, showDone = false;
   const drafts = new Map(), variantPref = new Map();
@@ -180,7 +184,7 @@
   async function api(url, method = "GET", body) {
     const response = await fetch(url, { method, headers: { "Content-Type": "application/json" }, body: body === undefined ? undefined : JSON.stringify(body) });
     let data; try { data = await response.json(); } catch { throw new Error("igbot didn't answer. Is the server running?"); }
-    if (!response.ok) throw new Error(data.message || "Request failed"); return data;
+    if (!response.ok) throw new Error(typeof data === "string" ? data : data.message || "Request failed"); return data;
   }
 
   // ---- panel tabs ----
@@ -196,18 +200,24 @@
   // ---- agent start / stop ----
   async function startAgent() {
     const name = current; if (!name || starting.has(name)) return;
-    starting.add(name); agentMessage = "Starting… logging in can take up to a minute."; renderTabs();
-    try { agentMessage = await api("/agents/start", "POST", { username: name, headless: $("headless").checked }); }
-    catch (e) { agentMessage = e.message; }
+    starting.add(name); say("Logging in can take up to a minute…"); renderTabs();
+    try { say(await api("/agents/start", "POST", { username: name, headless: $("headless").checked }), false, 8000); }
+    catch (e) { say(e.message, true); }
     finally { starting.delete(name); await refresh(); }
   }
   async function stopAgent() {
     const name = current, a = agentOf(name);
     if (a?.status === "BUSY" && !confirm(`${name} is in the middle of something (a run or a publish). Stop anyway? A publish in progress would need checking on Instagram.`)) return;
-    try { agentMessage = await api("/agents/stop", "POST", { username: name }); } catch (e) { agentMessage = e.message; }
+    try { say(await api("/agents/stop", "POST", { username: name }), false, 5000); } catch (e) { say(e.message, true); }
     await refresh();
   }
-  $("start").onclick = startAgent; $("empty-start").onclick = startAgent; $("stop").onclick = stopAgent;
+  // Start/stop results, shown beside the buttons; successes fade, errors stay until the next action.
+  function say(text, error = false, fadeMs = 0) {
+    agentMessage = { text, error }; clearTimeout(agentMessageTimer);
+    if (fadeMs) agentMessageTimer = setTimeout(() => say(""), fadeMs);
+    $("agent-message").textContent = text; $("agent-message").title = text; $("agent-message").className = error ? "error" : "";
+  }
+  $("start").onclick = startAgent; $("stop").onclick = stopAgent;
 
   // Buttons and messages that depend on the agent's state and the current run.
   function updateControls() {
@@ -218,12 +228,11 @@
     $("start").textContent = isStarting ? "Starting…" : a?.status === "ERROR" ? "Restart" : "Start";
     $("stop").hidden = !running || isStarting;
     $("headless").parentElement.hidden = running && !isStarting;
-    $("empty-start").disabled = !a || isStarting; $("empty-start").textContent = isStarting ? "Starting…" : "Start account";
     const idle = a?.status === "IDLE", busyRun = !!reviewData?.run?.running;
     const why = !running ? "Start the account first" : !idle ? `Account is ${STATUS[a.status] || a.status}` : busyRun ? "A run is in progress" : "";
     document.querySelectorAll("#runs button").forEach((b) => { b.disabled = !!why; b.title = why || b.dataset.title || ""; });
     if (reviewData) document.querySelector('[data-run="likes"]').textContent = `Like posts · ${reviewData.likesToday}/${reviewData.likesPerDay}`;
-    messageEl.textContent = agentMessage || reviewData?.run?.message || (running ? "" : "Start the account to run anything.");
+    if (reviewData?.run?.message) messageEl.textContent = reviewData.run.message;
   }
   document.querySelectorAll("#runs button").forEach((b) => { b.dataset.title = b.title; });
 
@@ -263,7 +272,7 @@
   }
   function showAccount() {
     if (loadedAccount === current) return;
-    loadedAccount = current; dirtyPersona = false; dirtySchedule = false; reviewData = null; agentMessage = ""; personaEl.value = "";
+    loadedAccount = current; dirtyPersona = false; dirtySchedule = false; reviewData = null; say(""); messageEl.textContent = ""; personaEl.value = "";
     for (const t of TASKS) cronEl[t].value = "";
     $("persona-status").textContent = ""; $("schedule-status").textContent = "";
     for (const id of ["threads", "comments", "suggestion-list", "count-posts", "count-comments", "count-follows"]) $(id).replaceChildren();
@@ -316,11 +325,14 @@
         [t.modified ? `Approve & publish ${d.variant}` : "Approve & publish", () => api(url + "/approve", "POST", body()), "approve"],
         ["Save edits", () => api(url, "PATCH", body())],
         ["Reject", () => api(url + "/reject", "POST", { version: d.version }), "reject"]]));
-      const firstImage = t.media.find((m) => m.kind === "image");
-      if (firstImage) {
-        const box = document.createElement("details"); box.append(text("summary", t.modified ? "Replace modified version" : "Make a modified version"));
-        const input = document.createElement("textarea"); input.rows = 2; input.placeholder = "New text for the image (a different punchline)"; input.maxLength = 240; input.setAttribute("aria-label", "Modified version text");
-        box.append(input, actionRow([["Create modified version", async () => { await api(url + "/remix", "POST", { mediaId: firstImage.id, text: input.value }); variantPref.set(key, "modified"); }]]));
+      const firstImage = t.media.find((m) => m.kind === "image"), edit = reviewData.edits?.[t.id];
+      if (edit?.running) card.append(text("p", "Claude is editing the image" + (edit.instruction ? `: “${edit.instruction}”` : "") + "…", "muted working"));
+      else if (firstImage) {
+        if (edit?.message) card.append(text("p", edit.message, "muted error-text"));
+        const box = document.createElement("details"); box.append(text("summary", t.modified ? "Ask Claude for another modified version" : "Make a modified version"));
+        const input = document.createElement("textarea"); input.rows = 2; input.maxLength = 500; input.setAttribute("aria-label", "What to change");
+        input.placeholder = "What to change (optional), e.g. “punchline about exams”. Leave empty and Claude picks one.";
+        box.append(input, actionRow([["Ask Claude to edit", async () => { await api(url + "/edit", "POST", { mediaId: firstImage.id, instruction: input.value }); variantPref.set(key, "modified"); }]]));
         card.append(box);
       }
     }
@@ -367,7 +379,7 @@
   document.querySelectorAll("[data-run]").forEach((b) => b.onclick = async () => {
     try {
       if (dirtyPersona) throw new Error("Save your persona first (Settings).");
-      agentMessage = ""; await api(reviewBase() + "/run/" + b.dataset.run, "POST", {}); await loadReview();
+      await api(reviewBase() + "/run/" + b.dataset.run, "POST", {}); await loadReview();
     } catch (e) { messageEl.textContent = e.message; }
   });
   $("capture").onclick = async () => {
@@ -409,8 +421,7 @@
     const a = agentOf();
     if (!a || a.status === "STOPPED") {
       img.style.display = "none"; $("empty").style.display = "block";
-      $("empty-text").textContent = a ? `${a.username} isn't running.` : "Pick an account.";
-      $("empty-start").hidden = !a;
+      $("empty-text").textContent = a ? `${a.username} isn't running. Start it from the top right.` : "Pick an account.";
       showInfo(); return;
     }
     img.style.display = "block"; $("empty").style.display = "none";

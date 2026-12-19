@@ -21,6 +21,16 @@ const { chromium } = require('playwright');
   let lastGoal, finish;
   goal.runGoal = async (...args) => { lastGoal = args[2]; return new Promise(resolve => { finish = resolve; }); };
   const settle = () => new Promise(r => setImmediate(r));
+  // Stub Claude: it adds a black caption band with the instruction as the joke.
+  const editor = require('../dist/services/review/editor');
+  const editCalls = [];
+  editor.claude.run = async (session, ctx) => {
+    editCalls.push(ctx); await new Promise(r => setTimeout(r, 100));
+    if (ctx.instruction === 'fail') return { saved: false, message: 'cannot edit this one' };
+    await session.addPanel('top', 80, '#000000');
+    await session.drawText(ctx.instruction || 'new joke', { left: 10, top: 10, width: 480, height: 60 }, { stroke: 'none' });
+    return { saved: true, note: ctx.instruction || 'new joke' };
+  };
 
   const app = express(); app.use(express.json()); app.locals.agents = { testaccount: { status: 'IDLE' } };
   app.use('/review', require('../dist/routes/review').default);
@@ -28,7 +38,11 @@ const { chromium } = require('playwright');
   // Stub agent list and start/stop, so the monitor's controls can be exercised.
   const agentState = { status: 'STOPPED' }, agentCalls = [];
   app.get('/agents', (_req, res) => res.json([{ username: 'testaccount', status: agentState.status, headless: null, url: null }]));
-  app.post('/agents/start', async (req, res) => { agentCalls.push(['start', req.body]); await new Promise(r => setTimeout(r, 300)); agentState.status = 'IDLE'; res.json('Agent started.'); });
+  app.post('/agents/start', async (req, res) => {
+    agentCalls.push(['start', req.body]); await new Promise(r => setTimeout(r, 300));
+    if (agentState.failNext) { agentState.failNext = false; return res.status(400).json('Error while starting agent.'); }
+    agentState.status = 'IDLE'; res.json('Agent started.');
+  });
   app.post('/agents/stop', (req, res) => { agentCalls.push(['stop', req.body]); agentState.status = 'STOPPED'; res.json('Stopped agent testaccount'); });
   const server = await new Promise(resolve => { const s = app.listen(0, '127.0.0.1', () => resolve(s)); });
   const base = 'http://127.0.0.1:' + server.address().port;
@@ -64,14 +78,27 @@ const { chromium } = require('playwright');
     assert.equal((await api(`/threads/${t.id}`, 'PATCH', { version: t.version, caption: '', mediaIds: [] })).status, 400);
     assert.equal((await api(`/threads/${t.id}`, 'PATCH', { version: t.version, caption: '', mediaIds: [t.media[0].id], variant: 'modified' })).status, 400);
 
-    r = await api(`/threads/${t.id}/remix`, 'POST', { mediaId: t.media[0].id, text: 'different joke' });
-    assert.equal(r.status, 200); t = r.data;
+    // Claude edits run in the background; the result becomes the modified version.
+    const waitEdit = async (id) => { for (let i = 0; i < 100 && editor.editsFor('testaccount')[id]?.running; i++) await new Promise(r => setTimeout(r, 50)); return editor.editsFor('testaccount')[id]; };
+    r = await api(`/threads/${t.id}/edit`, 'POST', { instruction: 'different joke' });
+    assert.equal(r.status, 202); assert(r.data.running);
+    assert.equal((await api(`/threads/${t.id}/edit`, 'POST', {})).status, 400, 'one edit at a time');
+    assert.equal(await waitEdit(t.id), undefined, 'finished edits are cleared');
+    assert.equal(editCalls.at(-1).instruction, 'different joke'); assert.equal(editCalls.at(-1).persona, 'casual cat memes');
+    t = store.get('testaccount', t.id);
     assert.equal(t.modified.media.length, 1); assert.notEqual(t.modified.media[0].hash, t.media[0].hash);
-    assert((await sharp(path.join(store.threadDir('testaccount', t.id), t.modified.media[0].file)).metadata()).height > 400);
+    assert.equal(t.modified.note, 'Modified: different joke');
+    assert.equal((await sharp(path.join(store.threadDir('testaccount', t.id), t.modified.media[0].file)).metadata()).height, 480, 'the panel Claude added is kept');
     const firstModified = t.modified.media[0];
-    t = (await api(`/threads/${t.id}/remix`, 'POST', { mediaId: t.media[0].id, text: 'another joke' })).data;
+    await api(`/threads/${t.id}/edit`, 'POST', { instruction: 'another joke' }); await waitEdit(t.id);
+    t = store.get('testaccount', t.id);
     assert(!exists(t, firstModified), 'replacing the modified version deletes the old file'); assert(exists(t, t.media[0]));
     assert.equal((await fetch(`${base}/review/testaccount/threads/${t.id}/media/${t.modified.media[0].id}`)).status, 200);
+    await api(`/threads/${t.id}/edit`, 'POST', { instruction: 'fail' });
+    assert.equal((await waitEdit(t.id)).message, 'Edit failed: cannot edit this one');
+    assert.equal(store.get('testaccount', t.id).modified.media[0].id, t.modified.media[0].id, 'a failed edit keeps the last modified version');
+    assert.equal((await api(`/threads/${t.id}/edit`, 'POST', { instruction: 'x'.repeat(501) })).status, 400);
+    assert.equal((await api(`/threads/${t.id}/edit`, 'POST', { mediaId: 'nope' })).status, 400);
 
     r = await api(`/threads/${t.id}/approve`, 'POST', { version: t.version, caption: '', mediaIds: [t.modified.media[0].id], variant: 'modified' });
     assert.equal(r.status, 202); assert.equal(store.get('testaccount', t.id).status, 'publishing');
@@ -107,6 +134,30 @@ const { chromium } = require('playwright');
     u = store.getComment('testaccount', c.id); assert.equal(u.status, 'uncertain');
     assert.equal((await api(`/comments/${u.id}/resolve`, 'POST', { version: u.version, posted: false })).data.status, 'pending');
 
+    // Editing tools.
+    {
+      const pixel = async (sess, x, y) => { const { data, info } = await sharp(await sess.jpeg()).raw().toBuffer({ resolveWithObject: true }); const i = (y * info.width + x) * info.channels; return [data[i], data[i + 1], data[i + 2]]; };
+      const near = (a, b, tol = 30) => a.every((v, i) => Math.abs(v - b[i]) <= tol);
+      const s = await editor.EditSession.fromBuffer(await sharp({ create: { width: 400, height: 300, channels: 3, background: '#335577' } }).png().toBuffer());
+      const box = { left: 40, top: 100, width: 320, height: 100 };
+      const drawn = await s.drawText('BIG WHITE TEXT', box);
+      assert(drawn.fontSize > 30, 'text is sized to fill the box');
+      const { data: d } = await sharp(await s.jpeg()).extract(box).raw().toBuffer({ resolveWithObject: true });
+      let white = 0; for (let i = 0; i < d.length; i += 3) if (d[i] > 220 && d[i + 1] > 220 && d[i + 2] > 220) white++;
+      assert(white > 1000, 'white text was drawn');
+      await s.eraseText(box, 'light');
+      const { data: e } = await sharp(await s.jpeg()).extract(box).raw().toBuffer({ resolveWithObject: true });
+      let left = 0; for (let i = 0; i < e.length; i += 3) if (!near([e[i], e[i + 1], e[i + 2]], [0x33, 0x55, 0x77], 40)) left++;
+      assert(left < e.length / 3 * 0.01, `erase rebuilds the background (${left} pixels off)`);
+      await s.fill({ left: 0, top: 0, width: 50, height: 50 }, '#000000'); assert(near(await pixel(s, 25, 25), [0, 0, 0]));
+      s.undo(); assert(near(await pixel(s, 25, 25), [0x33, 0x55, 0x77]));
+      await s.addPanel('bottom', 50, '#ffffff'); assert.deepEqual(await s.size(), { width: 400, height: 350 }); assert(near(await pixel(s, 200, 340), [255, 255, 255]));
+      await s.crop({ left: 100, top: 0, width: 1000, height: 100 }); assert.deepEqual(await s.size(), { width: 300, height: 100 }, 'crop is clamped to the image');
+      s.reset(); assert.deepEqual(await s.size(), { width: 400, height: 300 }); assert(near(await pixel(s, 200, 150), [0x33, 0x55, 0x77]), 'reset restores the original');
+      assert.throws(() => { for (;;) s.undo(); }, /Nothing to undo/, 'undo stops at the start of the history');
+      await assert.rejects(s.drawText('  ', box), /No text/);
+    }
+
     // Monitor UI.
     const pending = store.addMedia(store.create('testaccount', 'draft', 'https://www.instagram.com/p/another/', ''), jpg, 'image', 'jpg');
     browser = await chromium.launch({ headless: true });
@@ -117,14 +168,20 @@ const { chromium } = require('playwright');
     const tab = (name) => page.getByRole('tab', { name: new RegExp('^' + name) });
 
     // Start/stop: runs are disabled until the account is running.
-    await btn('Start account').waitFor(); assert(await btn('Find posts').isDisabled());
+    await btn('Start').waitFor(); assert(await btn('Find posts').isDisabled());
+    assert.equal(await page.getByRole('button', { name: /^Start/ }).count(), 1, 'one Start button');
+    assert.equal(await page.locator('#review-message').textContent(), '', 'no start hint under the run buttons');
+    agentState.failNext = true; await btn('Start').click();
+    await page.locator('#agent-message.error', { hasText: 'Error while starting agent.' }).waitFor();
+    assert.equal(await page.locator('#review-message').textContent(), '');
     await page.getByLabel('headless').check(); await btn('Start').click();
     await btn('Starting…').first().waitFor(); await btn('Stop').waitFor();
-    assert.deepEqual(agentCalls[0], ['start', { username: 'testaccount', headless: true }]);
+    assert.deepEqual(agentCalls[1], ['start', { username: 'testaccount', headless: true }]);
     await page.waitForFunction(() => !document.querySelector('[data-run="content"]').disabled);
     await page.locator('#info', { hasText: 'idle' }).waitFor();
+    await page.locator('#agent-message:not(.error)', { hasText: 'Agent started.' }).waitFor();
     await btn('Stop').click(); await btn('Start').waitFor();
-    assert.equal(agentCalls[1][0], 'stop'); assert(await btn('Find posts').isDisabled());
+    assert.equal(agentCalls[2][0], 'stop'); assert(await btn('Find posts').isDisabled());
 
     // Settings tab: persona and schedule.
     assert(!(await page.getByLabel('Persona', { exact: true }).isVisible()), 'settings are tucked away');
@@ -143,8 +200,10 @@ const { chromium } = require('playwright');
     await tab('Posts').click();
     assert(!(await page.locator('#comments').isVisible()));
     assert.equal(await page.locator('#count-posts').textContent(), '1'); assert.equal(await page.locator('#count-comments').textContent(), '1');
-    await page.getByText('Make a modified version').click(); await page.getByLabel('Modified version text').fill('new punchline'); await btn('Create modified version').click();
-    await btn('Approve & publish modified').waitFor();
+    await page.getByText('Make a modified version').click(); await page.getByLabel('What to change').fill('new punchline'); await btn('Ask Claude to edit').click();
+    await page.getByText('Claude is editing the image', { exact: false }).waitFor();
+    await btn('Approve & publish modified').waitFor({ timeout: 15000 });
+    assert.equal(editCalls.at(-1).instruction, 'new punchline');
     await btn('Show original').click(); await btn('Approve & publish original').waitFor();
     assert(store.get('testaccount', pending.id).modified);
 
@@ -162,6 +221,6 @@ const { chromium } = require('playwright');
     await page.setViewportSize({ width: 1280, height: 900 }); await page.screenshot({ path: '/tmp/igbot-review-desktop.png' });
     await btn('Reject').click(); await page.getByText('Nothing to review.', { exact: false }).waitFor();
     assert.deepEqual(errors, []);
-    console.log('PASS: settings (persona, cron schedule), thread edits, modified versions, approving a chosen version, rejection, comment drafts (dedupe, edit, approve, failed start, uncertain, resolve, restart recovery), monitor UI (start/stop, tabs, settings, cards) desktop/mobile.');
+    console.log('PASS: settings (persona, cron schedule), thread edits, Claude edits (stubbed) and editing tools, modified versions, approving a chosen version, rejection, comment drafts (dedupe, edit, approve, failed start, uncertain, resolve, restart recovery), monitor UI (start/stop, tabs, settings, cards) desktop/mobile.');
   } finally { if (browser) await browser.close(); await new Promise(r => server.close(r)); fs.rmSync(root, { recursive: true, force: true }); }
 })().catch(e => { console.error(e); process.exitCode = 1; });
