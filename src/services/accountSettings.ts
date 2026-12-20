@@ -1,5 +1,6 @@
 import { Cron } from "croner";
 import Account, { Schedule, Task, TASKS } from "../models/account";
+import { fullModels, validateModels } from "./models";
 
 // Per-account persona and task schedule, stored on the account's MongoDB document.
 
@@ -29,9 +30,16 @@ export const isDue = (pattern: string, now: Date) => {
 };
 
 export const getSettings = async (username: string) => {
-    const account = await Account.findOne({ username }, { persona: 1, schedule: 1 }).lean();
+    const account = await Account.findOne({ username }, { persona: 1, schedule: 1, models: 1 }).lean();
     if (!account) throw notFound(username);
-    return { persona: account.persona ?? "", schedule: fullSchedule(account.schedule) };
+    return { persona: account.persona ?? "", schedule: fullSchedule(account.schedule), models: fullModels(account.models) };
+};
+
+export const saveModels = async (username: string, input: unknown) => {
+    const models = validateModels(input);
+    const { matchedCount } = await Account.updateOne({ username }, { $set: { models } });
+    if (!matchedCount) throw notFound(username);
+    return { models };
 };
 
 export const savePersona = async (username: string, text: unknown) => {

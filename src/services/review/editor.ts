@@ -5,7 +5,8 @@ import { z } from 'zod';
 import * as store from './store';
 import { fingerprint } from './fingerprint';
 import * as settings from '../accountSettings';
-import { modelOptions } from '../models';
+import { DEFAULT_MODELS, ModelPair } from '../models';
+import { runWithSaambha, tool } from '../saambha';
 import { Geo, TimedLayer, frameAt, frames as videoFrames, render as renderVideo } from './video';
 
 // Modified versions are made by Claude: it looks at the meme and edits it with
@@ -313,6 +314,7 @@ export interface EditContext {
     account: string; instruction: string; persona: string; note: string; caption: string;
     notes: string;                               // what the owner wants, learned from their decisions
     earlier: { asked: string; made: string }[];  // modified versions of this picture already made and asked to replace
+    models?: ModelPair;
 }
 export type EditResult = { saved: true; note: string } | { saved: false; message: string };
 
@@ -332,9 +334,10 @@ export function startEdit(username: string, threadId: string, mediaId: string | 
         try {
             const file = path.join(store.threadDir(username, threadId), media.file);
             const session = media.kind === 'video' ? await EditSession.openVideo(file) : await EditSession.open(file);
-            const persona = (await settings.getSettings(username)).persona;
+            const acct = await settings.getSettings(username);
+            const persona = acct.persona;
             const earlier = (store.get(username, threadId).edits || []).filter(e => e.made).map(e => ({ asked: e.instruction, made: e.made! }));
-            const result = await claude.run(session, { account: username, instruction, persona, note: t.note, caption: t.caption, notes: store.notes(username).text, earlier });
+            const result = await claude.run(session, { account: username, instruction, persona, note: t.note, caption: t.caption, notes: store.notes(username).text, earlier, models: acct.models.edit });
             if (!result.saved) { store.logEdit(username, threadId, { by, instruction, failed: result.message }); throw new Error(result.message); }
             const fresh = store.get(username, threadId);
             if (!fresh.media.some(m => m.id === media.id)) throw new Error('That picture or reel was removed while Claude was editing');
@@ -368,9 +371,6 @@ async function queued(job: () => Promise<void>) {
     try { await job(); } finally { active--; waiting.shift()?.(); }
 }
 
-const importEsm = new Function('m', 'return import(m)') as (m: string) => Promise<any>;
-// Edits are what gets posted, so they get the strongest model.
-const MODEL = process.env.EDIT_MODEL || 'opus';
 const SYSTEM = `You edit meme images for an Instagram meme page, using only the tools given. You can't generate pictures: you cover text with plain boxes, draw text, crop and add caption bands.
 Make a modified version of the meme: same template and premise, a different punchline, or what the user's instruction asks for. Match the original text style (font look, weight, size, colour, outline, position) so it looks like the meme always said this.
 How to work:
@@ -388,8 +388,8 @@ const REEL = `This is a reel. Crops and bands apply to the whole reel, and audio
 - Before saving, call view_frames — including timestamps just inside AND just outside each edit's \`from\`/\`to\` boundary — to verify old text is fully covered and no stray box lingers after a cut.
 - Only give_up if text continuously moves/tracks across frames or the joke depends purely on spoken audio.`;
 
-async function runWithClaude(session: EditSession, ctx: EditContext): Promise<EditResult> {
-    const { query, tool, createSdkMcpServer } = await importEsm('@anthropic-ai/claude-agent-sdk');
+async function runWithEditor(session: EditSession, ctx: EditContext): Promise<EditResult> {
+    const ac = new AbortController();
     let result: EditResult | null = null;
     const show = async (note: string, grid = false, which: 'current' | 'original' = 'current', at?: number) => {
         const v = await session.view(grid, which, at);
@@ -440,9 +440,9 @@ async function runWithClaude(session: EditSession, ctx: EditContext): Promise<Ed
         step('undo', 'Undo the last change.', {}, async () => session.undo()),
         step('reset', 'Go back to the original image.', {}, async () => session.reset()),
         tool('save', 'Save the current image as the modified version. note: the new text, briefly.', { note: z.string().min(1).max(200) },
-            async (i: any) => { result = { saved: true, note: i.note }; return { content: [{ type: 'text', text: 'Saved. Stop now.' }] }; }),
+            async (i: any) => { result = { saved: true, note: i.note }; setImmediate(() => ac.abort()); return { content: [{ type: 'text', text: 'Saved. Stop now.' }] }; }),
         tool('give_up', "Stop without saving, saying why it can't be edited well.", { reason: z.string().min(1).max(300) },
-            async (i: any) => { result = { saved: false, message: i.reason }; return { content: [{ type: 'text', text: 'Recorded. Stop now.' }] }; }),
+            async (i: any) => { result = { saved: false, message: i.reason }; setImmediate(() => ac.abort()); return { content: [{ type: 'text', text: 'Recorded. Stop now.' }] }; }),
     ];
     const prompt = `Make a modified version of this meme.\nOur handle (for the watermark): @${ctx.account}\nInstruction: ${ctx.instruction.trim() || 'none; pick a different punchline yourself.'}\n` +
         `Page persona: ${ctx.persona || '(none)'}\nAbout the post: ${ctx.note || '-'}\nIts draft caption: ${ctx.caption || '-'}\n` +
@@ -451,18 +451,21 @@ async function runWithClaude(session: EditSession, ctx: EditContext): Promise<Ed
             `They missed: make something clearly different, and follow the new instruction above all.\n` : '') +
         (session.video ? `This is a ${session.video.duration.toFixed(1)}s reel: call view_frames early to see the full timeline. You can pass from/to (in seconds) on fill and draw_text to edit text that only appears for part of the reel or changes mid-reel.\n` : '') +
         `Start with view (grid=true).`;
-    const run = query({
-        prompt,
-        options: { ...modelOptions(MODEL), systemPrompt: session.video ? `${SYSTEM}\n${REEL}` : SYSTEM, mcpServers: { editor: createSdkMcpServer({ name: 'editor', version: '1.0.0', tools }) },
-            tools: [], allowedTools: tools.map((t: any) => `mcp__editor__${t.name}`), settingSources: [], maxTurns: 40 },
-    });
-    for await (const msg of run) {
-        if (result) break;
-        if (msg.type === 'result' && msg.subtype !== 'success' && !result) result = { saved: false, message: `Claude stopped (${msg.subtype})` };
-        if (msg.type === 'result' && msg.is_error && !result) result = { saved: false, message: String(msg.result || 'Claude returned an error') };
+    try {
+        await runWithSaambha(ctx.models || DEFAULT_MODELS.edit, {
+            prompt,
+            systemPrompt: session.video ? `${SYSTEM}\n${REEL}` : SYSTEM,
+            maxTurns: 40,
+            mcpName: 'editor',
+            tools,
+            signal: ac.signal,
+            hasFinished: () => Boolean(result),
+        });
+    } catch (e: any) {
+        if (!result) result = { saved: false, message: String(e?.message || e) };
     }
-    return result || { saved: false, message: 'Claude finished without saving an edit' };
+    return result || { saved: false, message: 'Agent finished without saving an edit' };
 }
 
-// Indirection so tests can stand in for Claude.
-export const claude = { run: runWithClaude };
+// Indirection so tests can stand in for the editor agent.
+export const claude = { run: runWithEditor };

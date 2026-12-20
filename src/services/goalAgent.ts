@@ -3,11 +3,12 @@ import { AgentStatus, IAgent } from "../types/logic";
 import { humanPause, runTool, snapshot } from "./browserTools";
 import { handOff } from "./handoff";
 import { getLogger } from "./logger";
-import { modelOptions } from "./models";
+import { DEFAULT_MODELS, ModelPair } from "./models";
+import * as settings from "./accountSettings";
+import { McpTool, runWithSaambha, tool } from "./saambha";
 
-// Goal-driven browsing: Claude (through the Claude Agent SDK, on the machine's
-// Claude Code login, no API key) gets the agent's browser as tools and works
-// toward a goal in plain words.
+// Goal-driven browsing: Saambha runs the configured primary/secondary harness+model
+// with the agent's browser exposed over a local ephemeral MCP server.
 
 export type GoalStatus = "done" | "failed" | "needs_human" | "out_of_turns";
 
@@ -18,26 +19,21 @@ export interface GoalResult {
     steps: string[];
 }
 
-const MODEL = process.env.GOAL_MODEL || "sonnet";
-
 const SYSTEM = `You operate a Chrome browser that is logged in to Instagram, for the account owner, to reach the goal you are given.
 Use only the browser tools. Start with observe. Element ids come from the latest observation only (every tool returns a fresh one).
 Act like a calm person: one action at a time, no bursts.
 Hard rules:
-- If you see a CAPTCHA, "I'm not a robot", an identity or security check, a two-factor prompt, or a notice that actions are blocked or the login looks suspicious, call need_human at once. Never try to solve or bypass these.
+- If you see a CAPTCHA, "I'm not a robot", an identity or security check, a two-factor prompt, or a notice that actions are blocked or the login looks suspicious, call needs_human at once. Never try to solve or bypass these.
 - Stay on instagram.com.
-- If the same action fails twice, try another way, or call fail.
-Finish by calling exactly one of done, fail or need_human.`;
-
-// The SDK is ESM-only; this keeps tsc (CommonJS) from turning import() into require().
-const importEsm = new Function("m", "return import(m)") as (m: string) => Promise<any>;
+- If the same action fails twice, try another way, or call failed.
+Finish by calling exactly one of done, failed or needs_human.`;
 
 export const runGoal = async (
     agents: Record<string, IAgent>,
     username: string,
     goal: string,
     maxTurns = 40,
-    review?: { tools: any[]; instructions: string; model?: string }
+    review?: { tools: McpTool[]; instructions: string; models?: ModelPair }
 ): Promise<GoalResult> => {
     const logger = getLogger(username, "goal");
     const agent = agents[username];
@@ -46,8 +42,8 @@ export const runGoal = async (
     if (agent.status !== AgentStatus.IDLE)
         return { code: 1, status: "failed", message: `Agent ${username} is not idle (${agent.status}).`, steps };
 
-    const { query, tool, createSdkMcpServer } = await importEsm("@anthropic-ai/claude-agent-sdk");
     const page = agent.page;
+    const ac = new AbortController();
     let outcome: GoalResult | undefined;
 
     const view = async (note: string) => {
@@ -82,6 +78,7 @@ export const runGoal = async (
                 message,
                 steps,
             };
+            setImmediate(() => ac.abort());
             return { content: [{ type: "text", text: "Recorded. Stop now." }] };
         });
 
@@ -108,28 +105,20 @@ export const runGoal = async (
         tools = tools.filter(t => !["click", "type", "press", "upload"].includes(t.name));
         tools.push(...review.tools);
     }
-    const server = createSdkMcpServer({ name: "browser", version: "1.0.0", tools });
+    const models = review?.models || (await settings.getSettings(username).then(s => s.models.goal, () => DEFAULT_MODELS.goal));
 
     agent.status = AgentStatus.BUSY;
     try {
-        const run = query({
+        await runWithSaambha(models, {
             prompt: `Goal: ${goal}`,
-            options: {
-                ...modelOptions(review?.model || MODEL),
-                systemPrompt: SYSTEM + (review ? "\n" + review.instructions : ""),
-                mcpServers: { browser: server },
-                tools: [], // no built-in tools: no shell, no files
-                allowedTools: tools.map((t: any) => `mcp__browser__${t.name}`),
-                settingSources: [],
-                maxTurns,
-            },
+            systemPrompt: SYSTEM + (review ? "\n" + review.instructions : ""),
+            maxTurns,
+            mcpName: "browser",
+            tools,
+            signal: ac.signal,
+            hasFinished: () => Boolean(outcome),
+            onFallback: (from, to, err) => logger.info(`Primary ${from.harness}/${from.model} failed (${err.message}); falling back to ${to.harness}/${to.model}`),
         });
-        for await (const msg of run) {
-            if (outcome) break;
-            if (msg.type === "result" && msg.subtype !== "success") {
-                logger.info("Goal run ended:", msg.subtype);
-            }
-        }
     } catch (e: any) {
         if (!outcome) outcome = { code: 1, status: "failed", message: String(e.message || e), steps };
     } finally {

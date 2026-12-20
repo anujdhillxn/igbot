@@ -3,6 +3,7 @@ import fs from 'fs';
 import path from 'path';
 import * as store from '../services/review/store';
 import * as settings from '../services/accountSettings';
+import { HARNESSES } from '../services/models';
 import * as video from '../services/review/video';
 import { editsFor, startEdit } from '../services/review/editor';
 import { instagram } from '../services/review/follow';
@@ -11,6 +12,7 @@ import { cancel, cancelKey, enqueue, jobs } from '../services/review/queue';
 import { notesState, startRefresh } from '../services/review/notes';
 import { Task } from '../models/account';
 import { AgentStatus, IAgent } from '../types/logic';
+import { agentStatusOf } from '../services/agent';
 
 const router = express.Router();
 store.recoverPublishing();
@@ -51,11 +53,11 @@ router.get('/:username/stats', route((req, res) => {
 
 router.get('/:username', route(async (req, res) => {
     const username = req.params.username;
-    const { persona, schedule } = await settings.getSettings(username);
+    const { persona, schedule, models } = await settings.getSettings(username);
     const threads = await threadsWithThumbnails(username), comments = store.listComments(username), suggestions = store.suggestions(username);
     res.json({
-        agentStatus: agents(req)[username]?.status || 'STOPPED',
-        persona, schedule, nextRuns: settings.nextRuns(schedule), tasks: LABELS,
+        agentStatus: agentStatusOf(agents(req), username),
+        persona, schedule, models, harnesses: HARNESSES, nextRuns: settings.nextRuns(schedule), tasks: LABELS,
         threads, comments, suggestions,
         stats: store.statsByWindows(threads, comments, suggestions),
         likesToday: store.likesSince(username, 86400000), likesPerDay: LIKES_PER_DAY,
@@ -73,6 +75,7 @@ router.put('/:username/schedule', route(async (req, res) => {
     const saved = await settings.saveSchedule(req.params.username, req.body.schedule);
     res.json({ ...saved, nextRuns: settings.nextRuns(saved.schedule) });
 }));
+router.put('/:username/models', route(async (req, res) => res.json(await settings.saveModels(req.params.username, req.body.models))));
 router.post('/:username/run/:task', route((req, res) => res.status(202).json(startRun(agents(req), req.params.username, req.params.task as Task))));
 // Takes a job that hasn't started out of the account's queue.
 router.delete('/:username/queue/:id', route((req, res) => res.json(cancel(req.params.username, req.params.id))));

@@ -1,4 +1,5 @@
 import mongoose from "mongoose";
+import { ModelSettings } from "../services/models";
 
 // One document per Instagram account: its login, the persona its runs write for,
 // and a cron schedule per task. Drafts, comments and suggestions live in media/review/.
@@ -14,6 +15,7 @@ export interface IAccount {
     password: string;
     persona: string;
     schedule: Schedule;
+    models?: Partial<ModelSettings>;
 }
 
 const accountSchema = new mongoose.Schema<IAccount>({
@@ -21,6 +23,7 @@ const accountSchema = new mongoose.Schema<IAccount>({
     password: { type: String, required: true },
     persona: { type: String, default: "" },
     schedule: Object.fromEntries(TASKS.map((t) => [t, { type: String, default: "" }])),
+    models: { type: mongoose.Schema.Types.Mixed, default: undefined },
 });
 
 export default mongoose.model<IAccount>("Account", accountSchema);

@@ -1,6 +1,7 @@
 import * as store from './store';
 import * as settings from '../accountSettings';
-import { modelOptions } from '../models';
+import { DEFAULT_MODELS, ModelPair } from '../models';
+import { runWithSaambha } from '../saambha';
 
 // Per-account notes: what the owner wants, written by Claude from their decisions in the
 // review queue (posted, rejected, rewritten, followed, dismissed, and modified versions asked
@@ -9,8 +10,6 @@ import { modelOptions } from '../models';
 
 export const NOTES_EVERY = 10;
 const CHECK_MS = 10 * 60 * 1000, RETRY_MS = 60 * 60 * 1000;
-const MODEL = process.env.NOTES_MODEL || process.env.GOAL_MODEL || 'sonnet';
-const importEsm = new Function('m', 'return import(m)') as (m: string) => Promise<any>;
 
 export const notesState: Record<string, { running: boolean; message: string; at: number }> = {};
 
@@ -24,28 +23,26 @@ Rewrite the notes. Rules:
 - If the owner edited the notes by hand, their lines take priority: keep them unless later decisions clearly contradict them.
 - At most 2,000 characters. Reply with the notes only: no preamble, no closing remarks.`;
 
-async function writeWithClaude(prompt: string): Promise<string> {
-    const { query } = await importEsm('@anthropic-ai/claude-agent-sdk');
-    let text = '';
-    for await (const msg of query({ prompt, options: { ...modelOptions(MODEL), systemPrompt: SYSTEM, tools: [], allowedTools: [], settingSources: [], maxTurns: 1 } })) {
-        if (msg.type !== 'result') continue;
-        if (msg.subtype !== 'success' || msg.is_error) throw new Error(String(msg.result || `Claude stopped (${msg.subtype})`));
-        text = String(msg.result || '');
-    }
-    return text;
+async function writeWithSaambha(prompt: string, models: ModelPair = DEFAULT_MODELS.notes): Promise<string> {
+    return await runWithSaambha(models, {
+        prompt,
+        systemPrompt: SYSTEM,
+        maxTurns: 1,
+    });
 }
 // An object, so tests can stub it.
-export const writer = { run: writeWithClaude };
+export const writer = { run: writeWithSaambha };
 
 export async function refreshNotes(username: string) {
-    notesState[username] = { running: true, message: 'Claude is updating the notes…', at: Date.now() };
+    notesState[username] = { running: true, message: 'Updating the notes…', at: Date.now() };
     try {
         const current = store.notes(username);
-        const persona = await settings.getSettings(username).then(s => s.persona, () => '');
+        const acct = await settings.getSettings(username).catch(() => ({ persona: '', models: DEFAULT_MODELS }));
+        const persona = acct.persona;
         const prompt = `Account: @${username}\nPersona, written by the owner: ${persona.trim() || '(none)'}\n\n` +
             `Current notes${current.by === 'user' ? ' (last edited by the owner by hand)' : ''}:\n${current.text || '(none yet)'}\n\n` +
             `The owner's decisions, newest first:\n${JSON.stringify(store.history(username, 50))}`;
-        const text = (await writer.run(prompt)).trim();
+        const text = (await writer.run(prompt, acct.models.notes)).trim();
         if (!text) throw new Error('Claude wrote nothing');
         const saved = store.saveNotes(username, text.slice(0, store.NOTES_MAX), 'claude');
         delete notesState[username];

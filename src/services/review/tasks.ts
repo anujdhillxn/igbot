@@ -23,7 +23,8 @@ export const LABELS: Record<Task, string> = { content: 'Find posts', comments: '
 
 export const runs: Record<string, { task: Task; running: boolean; message: string }> = {};
 
-const importEsm = new Function('m', 'return import(m)') as (m: string) => Promise<any>;
+import { tool, McpTool } from '../saambha';
+import { ModelPair } from '../models';
 const json = (x: any) => ({ content: [{ type: 'text', text: JSON.stringify(x) }] });
 const pause = (lo: number, hi: number) => new Promise(r => setTimeout(r, (lo + Math.random() * (hi - lo)) * 1000));
 const pageKey = (raw: string) => { const u = new URL(raw); return u.origin + u.pathname; };
@@ -70,14 +71,14 @@ export function startRun(agents: Record<string, IAgent>, username: string, task:
     return enqueue(agents, username, { key: 'run:' + task, label: LABELS[task], run: async () => {
         runs[username] = { task, running: true, message: `${LABELS[task]}…` };
         try {
-            const { tool } = await importEsm('@anthropic-ai/claude-agent-sdk');
             const page = agents[username].page;
-            const persona = (await settings.getSettings(username)).persona.trim() || '(none set; infer it from the account itself)';
+            const acct = await settings.getSettings(username);
+            const persona = acct.persona.trim() || '(none set; infer it from the account itself)';
             const plan = makePlan({ tool, page, username, read: new Set<string>() });
             const notes = store.notes(username).text;
             const learned = notes ? `\n\nWhat the owner of @${username} wants, learned from their decisions (follow it): ${notes}` : '';
             const outcome = await runGoal(agents, username, `${plan.goal}\n\nPersona of @${username}: ${persona}${learned}`, plan.turns,
-                { tools: plan.tools, instructions: `${plan.rules} ${READ_ONLY}`, model: plan.model });
+                { tools: plan.tools, instructions: `${plan.rules} ${READ_ONLY}`, models: plan.models || acct.models.goal });
             runs[username] = { task, running: false, message: `${LABELS[task]}: ${outcome.message}` };
         } catch (e: any) {
             runs[username] = { task, running: false, message: `${LABELS[task]}: ${e.message}` };
@@ -85,11 +86,8 @@ export function startRun(agents: Record<string, IAgent>, username: string, task:
     } });
 }
 
-interface Ctx { tool: any; page: Page; username: string; read: Set<string> }
-// model: left out, a run uses the goal agent's model (Sonnet), which finds memes and
-// drafts comments. Likes and follow suggestions matter least, so they use Haiku.
-interface Plan { goal: string; turns: number; tools: any[]; rules: string; model?: string }
-const LIGHT_MODEL = process.env.LIGHT_MODEL || 'haiku';
+interface Ctx { tool: typeof tool; page: Page; username: string; read: Set<string> }
+interface Plan { goal: string; turns: number; tools: McpTool[]; rules: string; models?: ModelPair }
 
 // Tool whose errors go back to Claude as text instead of ending the run.
 const safe = (ctx: Ctx, name: string, description: string, shape: any, fn: (input: any) => Promise<any>) =>
@@ -151,7 +149,6 @@ const PLANS: Record<Exclude<Task, 'post' | 'postComments'>, (ctx: Ctx) => Plan> 
 
     follows: (ctx) => ({
         turns: 60,
-        model: LIGHT_MODEL,
         rules: 'This is a read-only Instagram session: do not follow, like, post, comment or message. Only save suggestions through the tool.',
         goal: `Find up to 3 accounts @${ctx.username} should follow, for the user to follow by hand. Two ways to find them:\n` +
             `1. Similar content: through this account's following list, creators credited or tagged in its niche, or Explore.\n` +
@@ -211,7 +208,6 @@ const PLANS: Record<Exclude<Task, 'post' | 'postComments'>, (ctx: Ctx) => Plan> 
         let liked = 0;
         return {
             turns: 60,
-            model: LIGHT_MODEL,
             rules: 'You may like posts only with like_post. Do not post, follow, comment, message or click anything else.',
             goal: `Like up to ${LIKES_PER_RUN} posts as @${ctx.username}: recent posts from accounts with similar content and posts in its home feed that fit the persona. ` +
                 `Open each post, read_page, then like_post. Go at a calm pace, spread likes across accounts (at most 2 per account), and skip ads and anything off-topic. ${related(ctx.username)}`,
