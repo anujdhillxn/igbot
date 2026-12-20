@@ -1,8 +1,9 @@
 import express, { Request, Response } from "express";
 import Account from "../models/account";
-import { agentStatusOf, startAgent, stopAgent } from "../services/agent";
+import { agentStatusOf, isManual, setManual, startAgent, stopAgent } from "../services/agent";
 import { act, observe } from "../services/browserTools";
 import { runGoal } from "../services/goalAgent";
+import { pump } from "../services/review/queue";
 
 const router = express.Router();
 
@@ -31,14 +32,24 @@ router.get("/", handle(async (req, res) => {
     res.json(accounts.map(({ username }) => ({
         username,
         status: agentStatusOf(agents, username),
+        manual: isManual(username),
         url: currentUrl(agents[username]),
     })));
 }));
 
+router.post("/manual", handle(async (req, res) => {
+    const username = req.body.username;
+    if (typeof username !== "string" || !username)
+        return res.status(400).json({ message: "username is required." });
+    const manual = setManual(username, !!req.body.manual);
+    if (!manual) pump(req.app.locals.agents, username);
+    res.json({ username, manual });
+}));
+
 router.get("/status/:username", handle(async (req, res) => {
     const agent = req.app.locals.agents[req.params.username];
-    if (!agent) return res.status(404).json({ message: "Agent not running." });
-    res.json({ status: agent.status, url: currentUrl(agent) });
+    if (!agent) return res.status(404).json({ message: "Agent not running.", manual: isManual(req.params.username) });
+    res.json({ status: agent.status, manual: isManual(req.params.username), url: currentUrl(agent) });
 }));
 
 // Body: { username, width?, height? }. Chrome always runs headless; watch it in the monitor.

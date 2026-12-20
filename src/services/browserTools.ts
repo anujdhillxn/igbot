@@ -1,6 +1,6 @@
 import * as fs from "fs";
 import * as path from "path";
-import { Page } from "playwright";
+import { Locator, Page } from "playwright";
 import { AgentStatus, IAgent } from "../types/logic";
 
 // The agent's browser as tools, for an outside model (Saambha) to drive:
@@ -73,6 +73,91 @@ const el = (page: Page, id: number) =>
 export const humanPause = () =>
     new Promise((r) => setTimeout(r, 600 + Math.random() * 1400));
 
+const lastMouse = new WeakMap<Page, { x: number; y: number }>();
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+// Move the cursor along a curved, noisy path to a random point inside the target and click.
+export const humanClick = async (
+    page: Page,
+    target: Locator,
+    timeout = 10000
+): Promise<void> => {
+    await target.scrollIntoViewIfNeeded({ timeout });
+    const box = await target.boundingBox({ timeout });
+    if (!box || box.width < 1 || box.height < 1) {
+        await target.click({ timeout });
+        return;
+    }
+
+    const endX = box.x + box.width * (0.25 + Math.random() * 0.5);
+    const endY = box.y + box.height * (0.25 + Math.random() * 0.5);
+    const start = lastMouse.get(page) ?? {
+        x: 120 + Math.random() * 320,
+        y: 120 + Math.random() * 320,
+    };
+
+    const dx = endX - start.x;
+    const dy = endY - start.y;
+    const dist = Math.hypot(dx, dy);
+
+    if (dist > 4) {
+        // Perpendicular vector for curving away from a straight line
+        const nx = -dy / dist;
+        const ny = dx / dist;
+        const curve1 = (Math.random() - 0.5) * Math.min(180, dist * 0.45);
+        const curve2 = (Math.random() - 0.5) * Math.min(140, dist * 0.35);
+
+        const c1x = start.x + dx * (0.25 + Math.random() * 0.15) + nx * curve1;
+        const c1y = start.y + dy * (0.25 + Math.random() * 0.15) + ny * curve1;
+        const c2x = start.x + dx * (0.65 + Math.random() * 0.15) + nx * curve2;
+        const c2y = start.y + dy * (0.65 + Math.random() * 0.15) + ny * curve2;
+
+        const steps = Math.max(8, Math.min(35, Math.round(dist / 22) + Math.floor(Math.random() * 6)));
+        for (let i = 1; i <= steps; i++) {
+            const rawT = i / steps;
+            // Ease-in-out so speed isn't robotic/constant
+            const t = rawT < 0.5
+                ? 2 * rawT * rawT
+                : 1 - Math.pow(-2 * rawT + 2, 2) / 2;
+            const u = 1 - t;
+            // Cubic Bezier + small jitter that fades out at the endpoints
+            const jitterAmp = Math.sin(rawT * Math.PI) * Math.min(6, dist * 0.025);
+            const x =
+                u * u * u * start.x +
+                3 * u * u * t * c1x +
+                3 * u * t * t * c2x +
+                t * t * t * endX +
+                (Math.random() - 0.5) * 2 * jitterAmp;
+            const y =
+                u * u * u * start.y +
+                3 * u * u * t * c1y +
+                3 * u * t * t * c2y +
+                t * t * t * endY +
+                (Math.random() - 0.5) * 2 * jitterAmp;
+            await page.mouse.move(x, y);
+            await sleep(6 + Math.random() * 16);
+        }
+
+        // Occasional slight overshoot + correction on longer moves
+        if (dist > 150 && Math.random() < 0.25) {
+            const overX = endX + (dx / dist) * (3 + Math.random() * 6) + (Math.random() - 0.5) * 4;
+            const overY = endY + (dy / dist) * (3 + Math.random() * 6) + (Math.random() - 0.5) * 4;
+            await page.mouse.move(overX, overY);
+            await sleep(25 + Math.random() * 45);
+            await page.mouse.move(endX, endY);
+        }
+    } else {
+        await page.mouse.move(endX, endY);
+    }
+
+    lastMouse.set(page, { x: endX, y: endY });
+    await sleep(40 + Math.random() * 80);
+    await page.mouse.down();
+    await sleep(35 + Math.random() * 60);
+    await page.mouse.up();
+};
+
 export const runTool = async (
     page: Page,
     name: string,
@@ -80,11 +165,11 @@ export const runTool = async (
 ): Promise<string> => {
     switch (name) {
         case "click":
-            await el(page, input.id).click({ timeout: 10000 });
+            await humanClick(page, el(page, input.id));
             return "clicked";
         case "type": {
             const target = el(page, input.id);
-            await target.click({ timeout: 10000 });
+            await humanClick(page, target);
             await target.pressSequentially(input.text, {
                 delay: 60 + Math.random() * 80,
             });
@@ -107,7 +192,7 @@ export const runTool = async (
         case "upload": {
             const [chooser] = await Promise.all([
                 page.waitForEvent("filechooser", { timeout: 15000 }),
-                el(page, input.id).click(),
+                humanClick(page, el(page, input.id)),
             ]);
             await chooser.setFiles(input.paths);
             return "files chosen";

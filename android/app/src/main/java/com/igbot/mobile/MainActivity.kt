@@ -67,6 +67,7 @@ class MainActivity : Activity() {
     private lateinit var livePanel: LinearLayout
     private lateinit var liveDot: View
     private lateinit var liveStatus: TextView
+    private lateinit var liveManualButton: TextView
     private lateinit var liveStopButton: TextView
     private lateinit var liveImage: ImageView
     private lateinit var liveTapDot: View
@@ -102,6 +103,7 @@ class MainActivity : Activity() {
     private var lastServerName: String = "igbot"
     private var liveSocket: MonitorSocket? = null
     private var liveReady = false
+    private var liveManual = false
     private var liveGeneration = 0
     private var livePageW = 0
     private var livePageH = 0
@@ -2764,6 +2766,11 @@ class MainActivity : Activity() {
             ellipsize = TextUtils.TruncateAt.END
         }
         bar.addView(liveStatus, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+        liveManualButton = compactButton("Manual", ghostBg, ghostBorder, ghostText) {
+            val acc = account ?: return@compactButton
+            toggleLiveManual(acc)
+        }
+        bar.addView(liveManualButton, LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { marginStart = dp(8) })
         liveStopButton = compactButton("Stop", rejectBg, rejectBorder, rejectText) {
             val acc = account ?: return@compactButton
             AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
@@ -3045,6 +3052,8 @@ class MainActivity : Activity() {
         livePageH = 0
         liveStopButton.visibility = View.GONE
         liveImage.setImageDrawable(null)
+        updateLiveManualButton(false)
+        syncLiveManual(name)
         setLiveIndicator(accent, "Connecting to @$name…")
         showLiveOverlay("Connecting to @$name's browser…", loading = true)
 
@@ -3156,8 +3165,48 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun updateLiveManualButton(on: Boolean) {
+        liveManual = on
+        if (!::liveManualButton.isInitialized) return
+        liveManualButton.text = if (on) "Manual: ON" else "Manual"
+        liveManualButton.setTextColor(if (on) Color.WHITE else ghostText)
+        liveManualButton.background = roundedBox(if (on) accent else ghostBg, if (on) accent else ghostBorder, 8)
+    }
+
+    private fun syncLiveManual(name: String) {
+        val base = settings.server
+        if (base.isBlank()) return
+        exec.execute {
+            val on = runCatching {
+                Api(this, base).json("/agents/status/${Api.segment(name)}", timeout = 5000).optBoolean("manual", false)
+            }.getOrDefault(false)
+            runOnUiThread {
+                if (!isDestroyed && account == name) updateLiveManualButton(on)
+            }
+        }
+    }
+
+    private fun toggleLiveManual(name: String) {
+        val base = settings.server
+        if (base.isBlank()) return
+        val next = !liveManual
+        updateLiveManualButton(next)
+        exec.execute {
+            val res = runCatching {
+                Api(this, base).json("/agents/manual", "POST", JSONObject().put("username", name).put("manual", next), timeout = 5000)
+                    .optBoolean("manual", next)
+            }
+            runOnUiThread {
+                if (isDestroyed || account != name) return@runOnUiThread
+                res.onSuccess { updateLiveManualButton(it) }
+                    .onFailure { updateLiveManualButton(!next) }
+            }
+        }
+    }
+
     private fun stopLiveAccount(name: String) {
         disconnectLive()
+        updateLiveManualButton(false)
         liveStopButton.visibility = View.GONE
         setLiveIndicator(textMuted, "Stopping @$name…")
         showLiveOverlay("Stopping @$name…", loading = true)

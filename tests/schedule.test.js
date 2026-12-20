@@ -2,7 +2,7 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs'), os = require('node:os'), path = require('node:path');
 process.env.REVIEW_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'igbot-schedule-'));
-const { tick, LIMITS, WAIT_MS } = require('../dist/services/schedule');
+const { tick, closeIdleAgents, LIMITS, WAIT_MS, IDLE_CLOSE_MS } = require('../dist/services/schedule');
 const { isDue } = require('../dist/services/accountSettings');
 const store = require('../dist/services/review/store');
 const tasks = require('../dist/services/review/tasks');
@@ -22,8 +22,26 @@ const tasks = require('../dist/services/review/tasks');
   const agents = { [u]: { browser: {}, status: 'IDLE' } };
 
   assert.deepEqual(await tick(agents, schedules, at(10, 1), run), []);                          // nothing due
-  let log = await tick({}, schedules, at(10, 0, 1), run);                                      // not running
-  assert.equal(log.length, 2); assert(log.every(l => /not running/.test(l)));
+  // Stopped account: auto-starts when a task is due; failed auto-start skips cleanly.
+  const failedEnsure = async () => ({ code: 1, message: 'login failed' });
+  let log = await tick({}, schedules, at(10, 0, 1), run, failedEnsure);
+  assert.equal(log.length, 2); assert(log.every(l => /auto-start failed/.test(l)));
+
+  const coldAgents = {};
+  const okEnsure = async (a, name) => { a[name] = { browser: {}, status: 'IDLE' }; return { code: 0, message: 'started' }; };
+  log = await tick(coldAgents, { [u]: { ...off, follows: '30 12 * * *' } }, at(12, 30, 1), run, okEnsure);
+  assert(log.some(l => /auto-started browser for follows/.test(l)) && log.some(l => /started scheduled follows/.test(l)));
+  assert.deepEqual(started.splice(0), ['follows']);
+  tasks.runs[u].running = false;
+
+  // Idle browser close: closes after IDLE_CLOSE_MS, skips busy or waiting-for-human agents.
+  const stopped = [];
+  const stubStop = async (a, name) => { stopped.push(name); delete a[name]; };
+  assert.deepEqual(await closeIdleAgents(coldAgents, at(12, 31, 1), stubStop), []);             // starts idle timer
+  assert.deepEqual(await closeIdleAgents(coldAgents, new Date(at(12, 31, 1).getTime() + IDLE_CLOSE_MS - 1000), stubStop), []);
+  log = await closeIdleAgents(coldAgents, new Date(at(12, 31, 1).getTime() + IDLE_CLOSE_MS), stubStop);
+  assert.deepEqual(stopped, [u]); assert.match(log[0], /closed idle browser/);
+  assert.equal(coldAgents[u], undefined);
 
   // Two tasks due together: the first starts, the second waits until the account is free.
   log = await tick(agents, schedules, at(10, 0, 2), run);

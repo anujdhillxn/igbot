@@ -25,6 +25,13 @@ const getBlocker = () => {
 };
 
 const startingPromises = new Map<string, Promise<IMessage>>();
+const manualAccounts = new Set<string>();
+export const isManual = (username: string): boolean => manualAccounts.has(username);
+export const setManual = (username: string, on: boolean): boolean => {
+    if (on) manualAccounts.add(username);
+    else manualAccounts.delete(username);
+    return on;
+};
 export const agentStatusOf = (agents: Record<string, IAgent>, username: string): string =>
     agents[username]?.status || (startingPromises.has(username) ? AgentStatus.STARTING : "STOPPED");
 
@@ -33,6 +40,7 @@ export const stopAgent = async (
     username: string
 ): Promise<IMessage> => {
     const agent = agents[username];
+    manualAccounts.delete(username);
     cancelAll(username); // queued work never runs on a stopped account
     if (agent) {
         delete agents[username];

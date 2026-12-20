@@ -1,5 +1,6 @@
 import { randomUUID } from 'crypto';
 import { AgentStatus, IAgent } from '../../types/logic';
+import { isManual } from '../agent';
 
 // One job queue per account. Everything that drives the account's browser (runs, posts,
 // comments, follows) waits its turn here and starts once the account is idle, one at a time.
@@ -33,10 +34,10 @@ export function enqueue(agents: Record<string, IAgent>, username: string,
     return view(entry);
 }
 
-// Starts the next job if the account is idle and nothing is running.
+// Starts the next job if the account is idle, not in manual mode, and nothing is running.
 export function pump(agents: Record<string, IAgent>, username: string) {
     const queue = queues[username], job = queue?.[0];
-    if (!job || job.state === 'running' || agents[username]?.status !== AgentStatus.IDLE) return;
+    if (!job || job.state === 'running' || isManual(username) || agents[username]?.status !== AgentStatus.IDLE) return;
     job.state = 'running';
     void (async () => {
         try { await job.run(); }

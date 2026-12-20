@@ -117,8 +117,10 @@
 
   /* live view: the account's browser, scaled to fit the tab */
   #panel-live { display: flex; flex-direction: column; overflow: hidden; padding: 0; }
-  #live-head { flex: none; display: flex; align-items: center; gap: 8px; padding: 8px 16px; border-bottom: 1px solid var(--line); }
+  #live-head { flex: none; display: flex; align-items: center; gap: 12px; padding: 8px 16px; border-bottom: 1px solid var(--line); }
   #live-where { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .manual-toggle { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; cursor: pointer; user-select: none; white-space: nowrap; }
+  .manual-toggle input { accent-color: var(--accent, #2563eb); cursor: pointer; }
   #browser-panel { flex: 1; min-height: 0; overflow: hidden; display: flex; align-items: flex-start; justify-content: center; padding: 10px; background: #0c0c0c; }
   #screen { display: block; max-width: 100%; object-fit: fill; cursor: crosshair; outline: none; border-radius: 4px; }
   #screen:focus { box-shadow: 0 0 0 2px #3d6896; }
@@ -263,7 +265,7 @@
       </div>
     </section>
     <section class="panel" id="panel-live" role="tabpanel" hidden>
-      <div id="live-head"><span id="live-where" class="muted"></span><span class="muted">Click and type on the picture to use the browser.</span></div>
+      <div id="live-head"><span id="live-where" class="muted"></span><label class="manual-toggle" title="Pause scheduled runs, queued jobs, and idle auto-close while you operate the browser"><input type="checkbox" id="live-manual"> Pause automation</label><span class="muted">Click and type on the picture to use the browser.</span></div>
       <div id="browser-panel">
         <img id="screen" tabindex="0" alt="Live account browser">
         <div id="empty"><p id="empty-text"></p></div>
@@ -761,11 +763,28 @@
     if (!a) { info.textContent = current ? `${current}: unknown account` : "no accounts"; $("live-where").textContent = ""; return; }
     const where = a.url ? a.url.split("?")[0].replace(/^https:\/\/(www\.)?/, "") : "";
     const name = document.createElement("b"); name.textContent = a.username;
-    const status = text("span", starting.has(a.username) ? STATUS.STARTING : STATUS[a.status] || a.status, a.status === "NEEDS_HUMAN" ? "needs" : "");
+    const status = text("span", (starting.has(a.username) ? STATUS.STARTING : STATUS[a.status] || a.status) + (a.manual ? " (manual)" : ""), a.status === "NEEDS_HUMAN" ? "needs" : "");
     info.replaceChildren(name, " · ", status);
     $("live-where").textContent = (live ? "● live · " : "") + where; $("live-where").title = where;
+    $("live-manual").checked = !!a.manual;
     $("live-tab").className = a.status; $("live-dot").hidden = a.status !== "NEEDS_HUMAN";
   }
+  $("live-manual").onchange = async (e) => {
+    const a = agentOf(); if (!a) return;
+    const manual = e.target.checked;
+    try {
+      const res = await fetch("/agents/manual", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ username: a.username, manual }),
+      });
+      if (!res.ok) throw new Error(await res.text());
+      a.manual = manual;
+      showInfo();
+    } catch (_err) {
+      e.target.checked = !manual;
+    }
+  };
   function connect() {
     if (ws) { ws.onclose = null; ws.close(); ws = null; }
     live = false; pageW = pageH = 0; img.removeAttribute("src");
