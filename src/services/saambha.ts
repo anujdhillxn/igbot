@@ -142,13 +142,21 @@ export interface SaambhaRunOptions {
 }
 
 const DEFAULT_URL = "https://127.0.0.1:8765";
-const DEFAULT_CA = path.join(os.homedir(), ".local/share/saambha/desktop/ca.pem");
+const DEFAULT_CAS = [
+    path.join(os.homedir(), "projects/saambha/src/desktop/ca.pem"),
+    path.join(os.homedir(), ".local/share/saambha/desktop/ca.pem"),
+];
+
+function loadCa(): Buffer[] | undefined {
+    const paths = process.env.SAAMBHA_CA ? [process.env.SAAMBHA_CA] : DEFAULT_CAS;
+    const certs = paths.filter((p) => fs.existsSync(p)).map((p) => fs.readFileSync(p));
+    return certs.length ? certs : undefined;
+}
 
 function postCommand(body: Record<string, unknown>, signal?: AbortSignal): Promise<{ text: string }> {
     const base = new URL(process.env.SAAMBHA_URL || DEFAULT_URL);
     const isHttps = base.protocol === "https:";
-    const caPath = process.env.SAAMBHA_CA || DEFAULT_CA;
-    const ca = isHttps && fs.existsSync(caPath) ? fs.readFileSync(caPath) : undefined;
+    const ca = isHttps ? loadCa() : undefined;
     const payload = Buffer.from(JSON.stringify(body), "utf8");
 
     return new Promise((resolve, reject) => {
