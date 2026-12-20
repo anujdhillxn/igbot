@@ -1,6 +1,6 @@
 import express, { Request, Response } from "express";
 import Account from "../models/account";
-import { startAgent, stopAgent } from "../services/agent";
+import { agentStatusOf, startAgent, stopAgent } from "../services/agent";
 import { act, observe } from "../services/browserTools";
 import { runGoal } from "../services/goalAgent";
 
@@ -30,7 +30,7 @@ router.get("/", handle(async (req, res) => {
     const agents = req.app.locals.agents;
     res.json(accounts.map(({ username }) => ({
         username,
-        status: agents[username]?.status || "STOPPED",
+        status: agentStatusOf(agents, username),
         url: currentUrl(agents[username]),
     })));
 }));

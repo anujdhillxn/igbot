@@ -12,6 +12,22 @@ chromium.use(StealthPlugin());
 // Starting and stopping an account's browser. Everything it does once running
 // goes through goalAgent (Claude) or the review queue.
 
+let blockerPromise: Promise<PlaywrightBlocker | null> | null = null;
+const getBlocker = () => {
+    if (!blockerPromise) {
+        blockerPromise = PlaywrightBlocker.fromPrebuiltAdsAndTracking(fetch).catch((e) => {
+            console.log("Adblocker unavailable.", e);
+            blockerPromise = null;
+            return null;
+        });
+    }
+    return blockerPromise;
+};
+
+const startingPromises = new Map<string, Promise<IMessage>>();
+export const agentStatusOf = (agents: Record<string, IAgent>, username: string): string =>
+    agents[username]?.status || (startingPromises.has(username) ? AgentStatus.STARTING : "STOPPED");
+
 export const stopAgent = async (
     agents: Record<string, IAgent>,
     username: string
@@ -25,7 +41,22 @@ export const stopAgent = async (
     return { code: 0, message: `Stopped agent ${username}` };
 };
 
-export const startAgent = async (
+export const startAgent = (
+    agents: Record<string, IAgent>,
+    username: string,
+    width: number,
+    height: number
+): Promise<IMessage> => {
+    const pending = startingPromises.get(username);
+    if (pending) return pending;
+    const job = startAgentInner(agents, username, width, height).finally(() => {
+        if (startingPromises.get(username) === job) startingPromises.delete(username);
+    });
+    startingPromises.set(username, job);
+    return job;
+};
+
+const startAgentInner = async (
     agents: Record<string, IAgent>,
     username: string,
     width: number,
@@ -61,12 +92,8 @@ export const startAgent = async (
         storageState: loadSession(username),
     });
     const page = await context.newPage();
-    try {
-        const blocker = await PlaywrightBlocker.fromPrebuiltAdsAndTracking(fetch);
-        await blocker.enableBlockingInPage(page);
-    } catch (e) {
-        console.log("Adblocker unavailable.", e);
-    }
+    const blocker = await getBlocker();
+    if (blocker) await blocker.enableBlockingInPage(page).catch((e) => console.log("Adblocker unavailable.", e));
     const agent: IAgent = { browser, context, page, status: AgentStatus.STARTING };
     agents[username] = agent;
 
@@ -124,5 +151,24 @@ export const startAgent = async (
         console.log(e);
         if (agents[username] === agent) await stopAgent(agents, username);
         return { code: 1, message: "Error while starting agent." };
+    }
+};
+
+export const startAllAgents = async (
+    agents: Record<string, IAgent>,
+    width = 1280,
+    height = 900
+): Promise<void> => {
+    const accounts = await Account.find({}, { username: 1 }).lean();
+    if (!accounts.length) return;
+    console.log(`[agent] Auto-starting ${accounts.length} account(s): ${accounts.map((a) => a.username).join(", ")}`);
+    for (const { username } of accounts) {
+        if (agents[username] && agents[username].status !== AgentStatus.ERROR) continue;
+        try {
+            const res = await startAgent(agents, username, width, height);
+            console.log(`[agent] @${username}: ${res.message}`);
+        } catch (e: any) {
+            console.error(`[agent] @${username} failed to start:`, e?.message || e);
+        }
     }
 };
