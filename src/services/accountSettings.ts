@@ -30,9 +30,9 @@ export const isDue = (pattern: string, now: Date) => {
 };
 
 export const getSettings = async (username: string) => {
-    const account = await Account.findOne({ username }, { persona: 1, schedule: 1, models: 1 }).lean();
+    const account = await Account.findOne({ username }, { persona: 1, hashtags: 1, schedule: 1, models: 1 }).lean();
     if (!account) throw notFound(username);
-    return { persona: account.persona ?? "", schedule: fullSchedule(account.schedule), models: fullModels(account.models) };
+    return { persona: account.persona ?? "", hashtags: account.hashtags ?? "", schedule: fullSchedule(account.schedule), models: fullModels(account.models) };
 };
 
 export const saveModels = async (username: string, input: unknown) => {
@@ -45,6 +45,13 @@ export const saveModels = async (username: string, input: unknown) => {
 export const savePersona = async (username: string, text: unknown) => {
     if (typeof text !== "string" || text.length > 10000) throw new Error("Persona must be at most 10,000 characters");
     const { matchedCount } = await Account.updateOne({ username }, { $set: { persona: text } });
+    if (!matchedCount) throw notFound(username);
+    return { text };
+};
+
+export const saveHashtags = async (username: string, text: unknown) => {
+    if (typeof text !== "string" || text.length > 2200) throw new Error("Hashtags must be at most 2,200 characters");
+    const { matchedCount } = await Account.updateOne({ username }, { $set: { hashtags: text } });
     if (!matchedCount) throw notFound(username);
     return { text };
 };

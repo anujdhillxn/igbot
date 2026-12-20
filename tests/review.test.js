@@ -137,8 +137,14 @@ const { chromium } = require('playwright');
     for (const x of [t, slide2, ...extra]) { assert.equal(cur(x).status, 'published'); assert.equal(cur(x).post, cur(t).post); }
     assert.equal(cur(t).caption, 'dump #1'); assert.equal(cur(slide2).caption, 'from elsewhere', 'the other items keep their own captions');
     assert.equal(cur(t).published, 'modified'); assert.equal(cur(slide2).published, 'original');
-    const { carouselSize } = require('../dist/services/review/publish');
+    const { carouselSize, withHashtags } = require('../dist/services/review/publish');
     assert.deepEqual([4, 5, 12, 12].map((n, i) => carouselSize(n, () => [0, 0, 0, 0.99][i])), [0, 5, 5, 10], '5 to 10, never more than approved');
+    assert.equal(withHashtags('dump #1', '#memes #funny'), 'dump #1\n\n\n\n\n#memes #funny');
+    assert.equal(withHashtags('', '  #memes  '), '#memes');
+    assert.equal(withHashtags('dump #1', '   '), 'dump #1');
+    assert.equal((await api('/hashtags', 'PUT', { text: '#memes #relatable' })).status, 200);
+    assert.equal((await api('')).data.hashtags, '#memes #relatable');
+    assert.equal((await api('/hashtags', 'PUT', { text: '' })).status, 200);
 
     // Not started → still approved; unclear → uncertain, and the whole carousel resolves together.
     const batch = [];

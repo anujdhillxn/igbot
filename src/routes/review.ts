@@ -53,11 +53,11 @@ router.get('/:username/stats', route((req, res) => {
 
 router.get('/:username', route(async (req, res) => {
     const username = req.params.username;
-    const { persona, schedule, models } = await settings.getSettings(username);
+    const { persona, hashtags, schedule, models } = await settings.getSettings(username);
     const threads = await threadsWithThumbnails(username), comments = store.listComments(username), suggestions = store.suggestions(username);
     res.json({
         agentStatus: agentStatusOf(agents(req), username),
-        persona, schedule, models, harnesses: HARNESSES, nextRuns: settings.nextRuns(schedule), tasks: LABELS,
+        persona, hashtags, schedule, models, harnesses: HARNESSES, nextRuns: settings.nextRuns(schedule), tasks: LABELS,
         threads, comments, suggestions,
         stats: store.statsByWindows(threads, comments, suggestions),
         likesToday: store.likesSince(username, 86400000), likesPerDay: LIKES_PER_DAY,
@@ -70,6 +70,7 @@ router.put('/:username/notes', route((req, res) => res.json(store.saveNotes(req.
 // Has Claude rewrite the notes from the decisions now.
 router.post('/:username/notes/refresh', route((req, res) => res.status(202).json(startRefresh(req.params.username))));
 router.put('/:username/persona', route(async (req, res) => res.json(await settings.savePersona(req.params.username, req.body.text))));
+router.put('/:username/hashtags', route(async (req, res) => res.json(await settings.saveHashtags(req.params.username, req.body.text))));
 // Body: { schedule: { content, comments, follows, likes, post, postComments } }, each a 5-field cron string or "" for off.
 router.put('/:username/schedule', route(async (req, res) => {
     const saved = await settings.saveSchedule(req.params.username, req.body.schedule);

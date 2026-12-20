@@ -202,6 +202,12 @@
             <div class="row"><button id="save-persona">Save persona</button><span id="persona-status" class="muted" role="status"></span></div>
           </div>
           <div class="card" style="margin-top: 16px">
+            <h3><label for="hashtags">Hashtags</label></h3>
+            <p class="muted">Appended below the caption when posting a carousel (after blank lines). Leave empty for none.</p>
+            <textarea id="hashtags" maxlength="2200" aria-label="Hashtags" placeholder="#memes #funny ..."></textarea>
+            <div class="row"><button id="save-hashtags">Save hashtags</button><span id="hashtags-status" class="muted" role="status"></span></div>
+          </div>
+          <div class="card" style="margin-top: 16px">
             <h3><label for="notes">Notes</label></h3>
             <p class="muted">What Claude has learned from your decisions: what you post, reject and rewrite, and the modified versions you ask for again. Runs and edits follow these. Claude rewrites them every 10 decisions; edit them freely.</p>
             <textarea id="notes" maxlength="4000" aria-label="Notes" placeholder="Nothing learned yet."></textarea>
@@ -266,7 +272,7 @@
 </main>
 <script>
   const $ = (id) => document.getElementById(id);
-  const img = $("screen"), info = $("info"), messageEl = $("review-message"), personaEl = $("persona"), notesEl = $("notes");
+  const img = $("screen"), info = $("info"), messageEl = $("review-message"), personaEl = $("persona"), hashtagsEl = $("hashtags"), notesEl = $("notes");
   const TASKS = ["content", "comments", "follows", "likes", "post", "postComments"];
   const cronEl = Object.fromEntries(TASKS.map((t) => [t, $("cron-" + t)]));
   const MODEL_ROLES = ["edit", "goal", "notes"];
@@ -281,7 +287,7 @@
   let current = decodeURIComponent(location.hash.slice(1)) || (location.pathname.split("/")[2] || "");
   let accounts = [], agentMessage = { text: "", error: false }, agentMessageTimer;
   const starting = new Set();
-  let loadedAccount = null, reviewData = null, reviewRequest = 0, reviewFlight = null, dirtyPersona = false, dirtyNotes = false, dirtySchedule = false, dirtyModels = false, showDone = false;
+  let loadedAccount = null, reviewData = null, reviewRequest = 0, reviewFlight = null, dirtyPersona = false, dirtyHashtags = false, dirtyNotes = false, dirtySchedule = false, dirtyModels = false, showDone = false;
   const drafts = new Map(), variantPref = new Map();
 
   const text = (tag, value, cls) => { const el = document.createElement(tag); el.textContent = value; if (cls) el.className = cls; return el; };
@@ -396,6 +402,7 @@
       const data = await api(reviewBase(name)); if (name !== current || request !== reviewRequest) return;
       reviewData = data;
       if (!dirtyPersona) personaEl.value = data.persona;
+      if (!dirtyHashtags) hashtagsEl.value = data.hashtags || "";
       if (!dirtyNotes) { notesEl.value = data.notes.text; showNotes(data.notes); }
       if (!dirtySchedule) for (const t of TASKS) cronEl[t].value = data.schedule[t];
       if (!dirtyModels && data.models) {
@@ -418,9 +425,9 @@
   }
   function showAccount() {
     if (loadedAccount === current) return;
-    loadedAccount = current; dirtyPersona = false; dirtyNotes = false; dirtySchedule = false; dirtyModels = false; reviewData = null; reviewRequest++; say(""); messageEl.textContent = ""; personaEl.value = ""; notesEl.value = "";
+    loadedAccount = current; dirtyPersona = false; dirtyHashtags = false; dirtyNotes = false; dirtySchedule = false; dirtyModels = false; reviewData = null; reviewRequest++; say(""); messageEl.textContent = ""; personaEl.value = ""; hashtagsEl.value = ""; notesEl.value = "";
     for (const t of TASKS) cronEl[t].value = "";
-    $("persona-status").textContent = ""; $("notes-status").textContent = ""; $("schedule-status").textContent = ""; $("models-status").textContent = "";
+    $("persona-status").textContent = ""; $("hashtags-status").textContent = ""; $("notes-status").textContent = ""; $("schedule-status").textContent = ""; $("models-status").textContent = "";
     for (const id of ["threads", "comments", "suggestion-list", "queue", "count-posts", "count-comments", "count-follows"]) $(id).replaceChildren();
     delete $("queue").dataset.signature;
     reviewFlight = null;
@@ -674,6 +681,7 @@
     } catch (e) { messageEl.textContent = e.message; }
   });
   personaEl.oninput = () => { dirtyPersona = true; $("persona-status").textContent = "Unsaved"; };
+  hashtagsEl.oninput = () => { dirtyHashtags = true; $("hashtags-status").textContent = "Unsaved"; };
   // Notes: who last wrote them and when, or that Claude is rewriting them.
   function showNotes(n) {
     const when = (iso) => new Date(iso).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
@@ -698,6 +706,11 @@
     const name = current, value = personaEl.value;
     try { await api(reviewBase(name) + "/persona", "PUT", { text: value }); if (name === current && personaEl.value === value) { dirtyPersona = false; $("persona-status").textContent = "Saved"; } }
     catch (e) { $("persona-status").textContent = e.message; }
+  };
+  $("save-hashtags").onclick = async () => {
+    const name = current, value = hashtagsEl.value;
+    try { await api(reviewBase(name) + "/hashtags", "PUT", { text: value }); if (name === current && hashtagsEl.value === value) { dirtyHashtags = false; $("hashtags-status").textContent = "Saved"; } }
+    catch (e) { $("hashtags-status").textContent = e.message; }
   };
   for (const t of TASKS) cronEl[t].oninput = () => { dirtySchedule = true; $("schedule-status").textContent = "Unsaved"; };
   $("save-schedule").onclick = async () => {
