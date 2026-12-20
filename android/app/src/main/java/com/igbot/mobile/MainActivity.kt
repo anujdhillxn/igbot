@@ -3176,7 +3176,7 @@ class MainActivity : Activity() {
     private fun syncLiveManual(name: String) {
         val base = settings.server
         if (base.isBlank()) return
-        exec.execute {
+        agentOps.execute {
             val on = runCatching {
                 Api(this, base).json("/agents/status/${Api.segment(name)}", timeout = 5000).optBoolean("manual", false)
             }.getOrDefault(false)
@@ -3191,7 +3191,7 @@ class MainActivity : Activity() {
         if (base.isBlank()) return
         val next = !liveManual
         updateLiveManualButton(next)
-        exec.execute {
+        agentOps.execute {
             val res = runCatching {
                 Api(this, base).json("/agents/manual", "POST", JSONObject().put("username", name).put("manual", next), timeout = 5000)
                     .optBoolean("manual", next)

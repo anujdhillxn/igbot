@@ -28,7 +28,7 @@ mongoose
 mongoose.connection.on("error", (err) => console.error("DB error:", err?.message || err));
 mongoose.connection.once("open", () => {
     console.log("Connected to Database");
-    if (process.env.AUTO_START_AGENTS === "true") {
+    if (process.env.AUTO_START_AGENTS !== "false") {
         void startAllAgents(app.locals.agents).catch((e) => console.error("[agent] Auto-start failed:", e));
     }
 });
