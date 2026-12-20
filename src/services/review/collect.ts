@@ -15,14 +15,29 @@ export function postUrl(raw: string) {
     if (!/(^|\.)instagram\.com$/.test(url.hostname) || !/^\/(?:[^/]+\/)?(?:p|reel|reels)\/[\w-]+\/?$/.test(url.pathname)) throw new Error('Open an individual Instagram post or reel first');
     return url.origin + url.pathname;
 }
+export const SQUARE_SIZE = 1080;
+
+// Fits an image into a 1080x1080 square JPEG with black letterbox/pillarbox bars
+// so every image in an Instagram carousel has identical dimensions.
+export function squareFit(bytes: Buffer) {
+    return sharp(bytes)
+        .rotate()
+        .resize(SQUARE_SIZE, SQUARE_SIZE, { fit: 'contain', background: { r: 0, g: 0, b: 0, alpha: 1 } })
+        .flatten({ background: '#000000' })
+        .jpeg({ quality: 95 })
+        .toBuffer();
+}
+
 // Saves one found picture or reel as a new item, unless this account already has
 // the same meme (posted, queued or rejected): then it says so instead.
 export async function saveFound(username: string, x: { bytes: Buffer; kind: store.Media['kind']; ext: string; caption: string; source: string; note: string }) {
     const fp = x.kind === 'image' ? await fingerprint(x.bytes) : undefined;
-    const same = store.findByHash(username, store.hashOf(x.bytes)) || (fp && await store.findSameMeme(username, fp));
+    const bytes = x.kind === 'image' ? await squareFit(x.bytes) : x.bytes;
+    const ext = x.kind === 'image' ? 'jpg' : x.ext;
+    const same = store.findByHash(username, store.hashOf(x.bytes)) || store.findByHash(username, store.hashOf(bytes)) || (fp && await store.findSameMeme(username, fp));
     if (same) throw new Error(`${store.alreadyHave(same)}; not saved. Find a different one.`);
     const slide = store.list(username).filter(t => t.source === x.source).length + 1;
-    const saved = store.addMedia(store.create(username, x.caption, x.source, x.note, slide), x.bytes, x.kind, x.ext, fp);
+    const saved = store.addMedia(store.create(username, x.caption, x.source, x.note, slide), bytes, x.kind, ext, fp);
     if (x.kind === 'video') {
         const m = saved.media[0];
         const thumb = await video.thumbnail(path.join(store.threadDir(username, saved.id), m.file)).catch(() => null);
@@ -79,6 +94,5 @@ export async function capture(page: Page, username: string, caption: string, not
         return keep(bytes, 'video', 'mp4');
     }
     if (!type.startsWith('image/')) throw new Error('Expected image media');
-    const image = await sharp(bytes).rotate().jpeg({ quality: 95 }).toBuffer();
-    return keep(image, 'image', 'jpg');
+    return keep(bytes, 'image', 'jpg');
 }

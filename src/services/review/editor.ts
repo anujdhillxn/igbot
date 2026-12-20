@@ -4,6 +4,7 @@ import { execFileSync } from 'child_process';
 import { z } from 'zod';
 import * as store from './store';
 import { fingerprint } from './fingerprint';
+import { squareFit } from './collect';
 import * as settings from '../accountSettings';
 import { DEFAULT_MODELS, ModelPair } from '../models';
 import { runWithSaambha, tool } from '../saambha';
@@ -347,7 +348,7 @@ export function startEdit(username: string, threadId: string, mediaId: string | 
                 const thumb = (await sharp(await session.jpeg()).resize({ width: 480, withoutEnlargement: true }).jpeg({ quality: 75 }).toBuffer()).toString('base64');
                 made = store.writeMedia(fresh, await session.renderVideo(), 'video', 'mp4', undefined, thumb);
             } else {
-                const jpeg = await session.jpeg();
+                const jpeg = await squareFit(await session.jpeg());
                 made = store.writeMedia(fresh, jpeg, 'image', 'jpg', await fingerprint(jpeg));
             }
             store.setModified(store.get(username, threadId), media.id, made, `Modified: ${result.note}`);
