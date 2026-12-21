@@ -6,7 +6,7 @@
     "scripts": {
         "build": "npx tsc",
         "start": "node dist/index.js",
-        "test": "npx tsc && node tests/review.test.js && node tests/schedule.test.js && node tests/mobile.test.js && node tests/saambha.test.js"
+        "test": "npx tsc && node tests/review.test.js && node tests/schedule.test.js && node tests/saambha.test.js"
     },
     "keywords": [],
     "author": "",

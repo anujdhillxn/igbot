@@ -6,7 +6,6 @@ import mongoose from "mongoose";
 import accountsRouter from "./routes/account";
 import agentsRouter from "./routes/agent";
 import reviewRouter from "./routes/review";
-import mobileRouter from "./routes/mobile";
 import { startMonitorServer } from "./services/monitor";
 import { startSchedule } from "./services/schedule";
 import { startQueue } from "./services/review/queue";
@@ -36,7 +35,6 @@ mongoose.connection.once("open", () => {
 app.use("/accounts", accountsRouter);
 app.use("/agents", agentsRouter);
 app.use("/review", reviewRouter);
-app.use("/mobile", mobileRouter);
 // Review queue plus a live view of each account's browser.
 app.get(["/monitor", "/monitor/:username"], (_req, res) =>
     res.sendFile(path.join(__dirname, "../src/public/monitor.html"))
@@ -48,8 +46,9 @@ startSchedule(app.locals.agents);
 startQueue(app.locals.agents);
 startNotes();
 
-const port = process.env.PORT || "5000";
-server.listen(port, () => console.log(`Server running on port ${port}`));
+const port = Number(process.env.PORT || "5000");
+const host = process.env.HOST || "127.0.0.1";
+server.listen(port, host, () => console.log(`Server running on http://${host}:${port}`));
 
 let shuttingDown = false;
 const shutdown = async (signal: string) => {
