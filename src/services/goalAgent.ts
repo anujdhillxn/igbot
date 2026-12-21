@@ -117,7 +117,7 @@ export const runGoal = async (
             tools,
             signal: ac.signal,
             hasFinished: () => Boolean(outcome),
-            onFallback: (from, to, err) => logger.info(`Primary ${from.harness}/${from.model} failed (${err.message}); falling back to ${to.harness}/${to.model}`),
+            onFallback: (from, to, err) => logger.info(`${from.harness}/${from.model} failed (${err.message}); falling back to ${to.harness}/${to.model}`),
         });
     } catch (e: any) {
         if (!outcome) outcome = { code: 1, status: "failed", message: String(e.message || e), steps };

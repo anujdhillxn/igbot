@@ -182,7 +182,10 @@ function postCommand(body: Record<string, unknown>, signal?: AbortSignal): Promi
                     const raw = Buffer.concat(chunks).toString("utf8");
                     if ((res.statusCode || 500) >= 400) {
                         let msg = raw;
-                        try { msg = JSON.parse(raw).error || JSON.parse(raw).message || raw; } catch {}
+                        try {
+                            const j = JSON.parse(raw);
+                            msg = j.detail || j.error || j.message || raw;
+                        } catch {}
                         reject(new Error(`Saambha ${res.statusCode}: ${msg}`));
                         return;
                     }
@@ -232,21 +235,27 @@ async function runOne(pick: ModelPick, opts: SaambhaRunOptions, mcpUrl?: string)
     return res.text;
 }
 
-// Runs with primary harness/model, falling back to secondary if primary fails before a terminal tool finishes.
+// Runs with primary harness/model, falling back to secondary and tertiary if earlier picks fail before a terminal tool finishes.
 export async function runWithSaambha(pair: ModelPair, opts: SaambhaRunOptions): Promise<string> {
     const mcp = opts.tools?.length ? await startMcpServer(opts.mcpName || "tools", opts.tools) : null;
+    const chain: ModelPick[] = [];
+    for (const pick of [pair.primary, pair.secondary, pair.tertiary]) {
+        if (!pick?.harness || !pick?.model) continue;
+        if (chain.some((p) => p.harness === pick.harness && p.model === pick.model)) continue;
+        chain.push(pick);
+    }
     try {
-        try {
-            return await runOne(pair.primary, opts, mcp?.url);
-        } catch (err: any) {
-            if (opts.hasFinished?.() || opts.signal?.aborted) return "";
-            const sec = pair.secondary;
-            if (!sec?.harness || !sec?.model || (sec.harness === pair.primary.harness && sec.model === pair.primary.model)) {
-                throw err;
+        for (let i = 0; i < chain.length; i++) {
+            try {
+                return await runOne(chain[i], opts, mcp?.url);
+            } catch (err: any) {
+                if (opts.hasFinished?.() || opts.signal?.aborted) return "";
+                const next = chain[i + 1];
+                if (!next) throw err;
+                opts.onFallback?.(chain[i], next, err);
             }
-            opts.onFallback?.(pair.primary, sec, err);
-            return await runOne(sec, opts, mcp?.url);
         }
+        throw new Error("No model configured");
     } finally {
         await mcp?.close();
     }

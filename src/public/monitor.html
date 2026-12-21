@@ -232,7 +232,7 @@
         </div>
         <div class="card" style="margin-top: 16px">
           <h3>Models (Saambha)</h3>
-          <p class="muted">Primary harness and model for each job, with automatic fallback to secondary if primary fails.</p>
+          <p class="muted">Primary harness and model for each job, with automatic fallback to secondary and tertiary if earlier picks fail.</p>
           <div class="cron-row">
             <label for="model-edit-primary-harness">Editing (primary)</label>
             <select id="model-edit-primary-harness"><option value="agy">agy</option><option value="claude">claude</option><option value="codex">codex</option><option value="builtin">builtin</option></select>
@@ -242,6 +242,11 @@
             <label for="model-edit-secondary-harness">Editing (secondary)</label>
             <select id="model-edit-secondary-harness"><option value="agy">agy</option><option value="claude">claude</option><option value="codex">codex</option><option value="builtin">builtin</option></select>
             <input type="text" id="model-edit-secondary-model" placeholder="opus" spellcheck="false">
+          </div>
+          <div class="cron-row">
+            <label for="model-edit-tertiary-harness">Editing (tertiary)</label>
+            <select id="model-edit-tertiary-harness"><option value="agy">agy</option><option value="claude">claude</option><option value="codex">codex</option><option value="builtin">builtin</option></select>
+            <input type="text" id="model-edit-tertiary-model" placeholder="kimi-k3.1-pro:cloud" spellcheck="false">
           </div>
           <div class="cron-row">
             <label for="model-goal-primary-harness">Browser runs (primary)</label>
@@ -254,6 +259,11 @@
             <input type="text" id="model-goal-secondary-model" placeholder="gemini-4-neon" spellcheck="false">
           </div>
           <div class="cron-row">
+            <label for="model-goal-tertiary-harness">Browser runs (tertiary)</label>
+            <select id="model-goal-tertiary-harness"><option value="agy">agy</option><option value="claude">claude</option><option value="codex">codex</option><option value="builtin">builtin</option></select>
+            <input type="text" id="model-goal-tertiary-model" placeholder="kimi-k3.1-pro:cloud" spellcheck="false">
+          </div>
+          <div class="cron-row">
             <label for="model-notes-primary-harness">Notes (primary)</label>
             <select id="model-notes-primary-harness"><option value="agy">agy</option><option value="claude">claude</option><option value="codex">codex</option><option value="builtin">builtin</option></select>
             <input type="text" id="model-notes-primary-model" placeholder="sonnet" spellcheck="false">
@@ -262,6 +272,11 @@
             <label for="model-notes-secondary-harness">Notes (secondary)</label>
             <select id="model-notes-secondary-harness"><option value="agy">agy</option><option value="claude">claude</option><option value="codex">codex</option><option value="builtin">builtin</option></select>
             <input type="text" id="model-notes-secondary-model" placeholder="gemini-4-neon" spellcheck="false">
+          </div>
+          <div class="cron-row">
+            <label for="model-notes-tertiary-harness">Notes (tertiary)</label>
+            <select id="model-notes-tertiary-harness"><option value="agy">agy</option><option value="claude">claude</option><option value="codex">codex</option><option value="builtin">builtin</option></select>
+            <input type="text" id="model-notes-tertiary-model" placeholder="kimi-k3.1-pro:cloud" spellcheck="false">
           </div>
           <div class="row"><button id="save-models">Save models</button><span id="models-status" class="muted" role="status"></span></div>
         </div>
@@ -281,10 +296,10 @@
   const TASKS = ["content", "comments", "follows", "likes", "post", "postComments"];
   const cronEl = Object.fromEntries(TASKS.map((t) => [t, $("cron-" + t)]));
   const MODEL_ROLES = ["edit", "goal", "notes"];
-  const modelEl = Object.fromEntries(MODEL_ROLES.map((r) => [r, {
-    primary: { harness: $(`model-${r}-primary-harness`), model: $(`model-${r}-primary-model`) },
-    secondary: { harness: $(`model-${r}-secondary-harness`), model: $(`model-${r}-secondary-model`) },
-  }]));
+  const MODEL_SLOTS = ["primary", "secondary", "tertiary"];
+  const modelEl = Object.fromEntries(MODEL_ROLES.map((r) => [r, Object.fromEntries(MODEL_SLOTS.map((s) => [s, {
+    harness: $(`model-${r}-${s}-harness`), model: $(`model-${r}-${s}-model`),
+  }]))]));
   const ORIGIN = { similar: "similar account", feed: "home feed", reply: "reply on own post" };
   const STATUS = { IDLE: "idle", NEEDS_HUMAN: "needs you: security check", STOPPED: "not running", STARTING: "starting…", BUSY: "working", ERROR: "error" };
 
@@ -412,10 +427,10 @@
       if (!dirtySchedule) for (const t of TASKS) cronEl[t].value = data.schedule[t];
       if (!dirtyModels && data.models) {
         for (const r of MODEL_ROLES) {
-          modelEl[r].primary.harness.value = data.models[r].primary.harness;
-          modelEl[r].primary.model.value = data.models[r].primary.model;
-          modelEl[r].secondary.harness.value = data.models[r].secondary.harness;
-          modelEl[r].secondary.model.value = data.models[r].secondary.model;
+          for (const s of MODEL_SLOTS) {
+            modelEl[r][s].harness.value = data.models[r][s].harness;
+            modelEl[r][s].model.value = data.models[r][s].model;
+          }
         }
       }
       showNext(data.nextRuns);
@@ -726,7 +741,7 @@
     } catch (e) { $("schedule-status").textContent = e.message; }
   };
   for (const r of MODEL_ROLES) {
-    for (const slot of ["primary", "secondary"]) {
+    for (const slot of MODEL_SLOTS) {
       modelEl[r][slot].harness.onchange = () => { dirtyModels = true; $("models-status").textContent = "Unsaved"; };
       modelEl[r][slot].model.oninput = () => { dirtyModels = true; $("models-status").textContent = "Unsaved"; };
     }
@@ -734,18 +749,17 @@
   $("save-models").onclick = async () => {
     const name = current;
     try {
-      const models = Object.fromEntries(MODEL_ROLES.map((r) => [r, {
-        primary: { harness: modelEl[r].primary.harness.value, model: modelEl[r].primary.model.value },
-        secondary: { harness: modelEl[r].secondary.harness.value, model: modelEl[r].secondary.model.value },
-      }]));
+      const models = Object.fromEntries(MODEL_ROLES.map((r) => [r, Object.fromEntries(MODEL_SLOTS.map((s) => [s, {
+        harness: modelEl[r][s].harness.value, model: modelEl[r][s].model.value,
+      }]))]));
       const saved = await api(reviewBase(name) + "/models", "PUT", { models });
       if (name === current) {
         dirtyModels = false;
         for (const r of MODEL_ROLES) {
-          modelEl[r].primary.harness.value = saved.models[r].primary.harness;
-          modelEl[r].primary.model.value = saved.models[r].primary.model;
-          modelEl[r].secondary.harness.value = saved.models[r].secondary.harness;
-          modelEl[r].secondary.model.value = saved.models[r].secondary.model;
+          for (const s of MODEL_SLOTS) {
+            modelEl[r][s].harness.value = saved.models[r][s].harness;
+            modelEl[r][s].model.value = saved.models[r][s].model;
+          }
         }
         $("models-status").textContent = "Saved";
       }

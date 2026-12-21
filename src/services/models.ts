@@ -1,4 +1,4 @@
-// Harness + model configuration for every AI job in igbot, with primary and secondary fallback.
+// Harness + model configuration for every AI job in igbot, with primary, secondary and tertiary fallback.
 
 export const HARNESSES = ["agy", "claude", "codex", "builtin"] as const;
 export type HarnessName = (typeof HARNESSES)[number];
@@ -8,9 +8,13 @@ export interface ModelPick {
     model: string;
 }
 
+export const MODEL_SLOTS = ["primary", "secondary", "tertiary"] as const;
+export type ModelSlot = (typeof MODEL_SLOTS)[number];
+
 export interface ModelPair {
     primary: ModelPick;
     secondary: ModelPick;
+    tertiary: ModelPick;
 }
 
 export const MODEL_ROLES = ["edit", "goal", "notes"] as const;
@@ -27,6 +31,10 @@ export const DEFAULT_MODELS: ModelSettings = {
             harness: process.env.EDIT_SECONDARY_HARNESS || "claude",
             model: process.env.EDIT_SECONDARY_MODEL || process.env.EDIT_MODEL || "opus",
         },
+        tertiary: {
+            harness: process.env.EDIT_TERTIARY_HARNESS || "builtin",
+            model: process.env.EDIT_TERTIARY_MODEL || "kimi-k3.1-pro:cloud",
+        },
     },
     goal: {
         primary: {
@@ -37,6 +45,10 @@ export const DEFAULT_MODELS: ModelSettings = {
             harness: process.env.GOAL_SECONDARY_HARNESS || "agy",
             model: process.env.GOAL_SECONDARY_MODEL || "gemini-4-neon",
         },
+        tertiary: {
+            harness: process.env.GOAL_TERTIARY_HARNESS || "builtin",
+            model: process.env.GOAL_TERTIARY_MODEL || "kimi-k3.1-pro:cloud",
+        },
     },
     notes: {
         primary: {
@@ -46,6 +58,10 @@ export const DEFAULT_MODELS: ModelSettings = {
         secondary: {
             harness: process.env.NOTES_SECONDARY_HARNESS || "agy",
             model: process.env.NOTES_SECONDARY_MODEL || "gemini-4-neon",
+        },
+        tertiary: {
+            harness: process.env.NOTES_TERTIARY_HARNESS || "builtin",
+            model: process.env.NOTES_TERTIARY_MODEL || "kimi-k3.1-pro:cloud",
         },
     },
 };
@@ -63,6 +79,7 @@ export function fullModels(input?: Partial<Record<ModelRole, Partial<ModelPair>>
             {
                 primary: cleanPick(input?.[role]?.primary, DEFAULT_MODELS[role].primary),
                 secondary: cleanPick(input?.[role]?.secondary, DEFAULT_MODELS[role].secondary),
+                tertiary: cleanPick(input?.[role]?.tertiary, DEFAULT_MODELS[role].tertiary),
             },
         ])
     ) as ModelSettings;
@@ -77,10 +94,11 @@ export function validateModels(input: unknown): ModelSettings {
             out[role] = {
                 primary: { ...DEFAULT_MODELS[role].primary },
                 secondary: { ...DEFAULT_MODELS[role].secondary },
+                tertiary: { ...DEFAULT_MODELS[role].tertiary },
             };
             continue;
         }
-        const check = (slot: "primary" | "secondary"): ModelPick => {
+        const check = (slot: ModelSlot): ModelPick => {
             const pick = pair[slot];
             if (!pick || typeof pick !== "object") throw new Error(`${role}.${slot} must be an object`);
             const harness = typeof pick.harness === "string" ? pick.harness.trim() : "";
@@ -91,7 +109,11 @@ export function validateModels(input: unknown): ModelSettings {
             if (!model) throw new Error(`${role}.${slot}.model is required`);
             return { harness, model };
         };
-        out[role] = { primary: check("primary"), secondary: check("secondary") };
+        out[role] = {
+            primary: check("primary"),
+            secondary: check("secondary"),
+            tertiary: pair.tertiary === undefined ? { ...DEFAULT_MODELS[role].tertiary } : check("tertiary"),
+        };
     }
     return out;
 }
