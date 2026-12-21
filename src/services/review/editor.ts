@@ -8,6 +8,7 @@ import { squareFit } from './collect';
 import * as settings from '../accountSettings';
 import { DEFAULT_MODELS, ModelPair } from '../models';
 import { runWithSaambha, tool } from '../saambha';
+import { asTaste } from './notes';
 import { Geo, TimedLayer, frameAt, frames as videoFrames, render as renderVideo } from './video';
 
 // Modified versions are made by Claude: it looks at the meme and edits it with
@@ -313,7 +314,8 @@ export const editsFor = (username: string) => Object.fromEntries(Object.entries(
 
 export interface EditContext {
     account: string; instruction: string; persona: string; note: string; caption: string;
-    notes: string;                               // what the owner wants, learned from their decisions
+    notes: string;                               // the owner's taste, learned from their decisions
+    recent: string[];                            // punchlines of the newest modified versions, to stay away from
     earlier: { asked: string; made: string }[];  // modified versions of this picture already made and asked to replace
     models?: ModelPair;
 }
@@ -338,7 +340,7 @@ export function startEdit(username: string, threadId: string, mediaId: string | 
             const acct = await settings.getSettings(username);
             const persona = acct.persona;
             const earlier = (store.get(username, threadId).edits || []).filter(e => e.made).map(e => ({ asked: e.instruction, made: e.made! }));
-            const result = await claude.run(session, { account: username, instruction, persona, note: t.note, caption: t.caption, notes: store.notes(username).text, earlier, models: acct.models.edit });
+            const result = await claude.run(session, { account: username, instruction, persona, note: t.note, caption: t.caption, notes: store.notes(username).text, recent: store.recentPunchlines(username), earlier, models: acct.models.edit });
             if (!result.saved) { store.logEdit(username, threadId, { by, instruction, failed: result.message }); throw new Error(result.message); }
             const fresh = store.get(username, threadId);
             if (!fresh.media.some(m => m.id === media.id)) throw new Error('That picture or reel was removed while Claude was editing');
@@ -447,7 +449,7 @@ async function runWithEditor(session: EditSession, ctx: EditContext): Promise<Ed
     ];
     const prompt = `Make a modified version of this meme.\nOur handle (for the watermark): @${ctx.account}\nInstruction: ${ctx.instruction.trim() || 'none; pick a different punchline yourself.'}\n` +
         `Page persona: ${ctx.persona || '(none)'}\nAbout the post: ${ctx.note || '-'}\nIts draft caption: ${ctx.caption || '-'}\n` +
-        (ctx.notes ? `What the owner wants, learned from their decisions (follow it):\n${ctx.notes}\n` : '') +
+        asTaste(ctx.account, ctx.notes, ctx.recent) +
         (ctx.earlier.length ? `Modified versions of this picture already made, each of which the owner asked to replace: ${JSON.stringify(ctx.earlier)}. ` +
             `They missed: make something clearly different, and follow the new instruction above all.\n` : '') +
         (session.video ? `This is a ${session.video.duration.toFixed(1)}s reel: call view_frames early to see the full timeline. You can pass from/to (in seconds) on fill and draw_text to edit text that only appears for part of the reel or changes mid-reel.\n` : '') +

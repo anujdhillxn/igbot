@@ -366,6 +366,12 @@ export function history(username: string, n = 15) {
     };
 }
 
+// The texts of the newest modified versions, whatever became of them, so new jokes can be about something else.
+export function recentPunchlines(username: string, n = 15) {
+    const made = list(username).sort(newest).map(t => t.modified?.note.replace(/^Modified: /, '').trim()).filter((x): x is string => !!x);
+    return [...new Set(made)].slice(0, n).map(x => clip(x, 150)!);
+}
+
 // ---- notes: what Claude learned from the decisions above ----
 
 export const NOTES_MAX = 4000;

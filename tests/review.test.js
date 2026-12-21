@@ -96,6 +96,8 @@ const { chromium } = require('playwright');
     const firstModified = t.modified.media[0];
     await api(`/threads/${t.id}/edit`, 'POST', { instruction: 'another joke' }); await waitEdit(t.id);
     assert.deepEqual(editCalls.at(-1).earlier, [{ asked: 'different joke', made: 'different joke' }], 'asking again shows Claude the version that missed');
+    assert.deepEqual(editCalls.at(-1).recent, ['different joke'], 'and the newest punchlines, to make something else');
+    assert.deepEqual(store.recentPunchlines('testaccount'), ['another joke'], 'the punchline replaced on the same picture is no longer recent');
     t = store.get('testaccount', t.id);
     assert(!exists(t, firstModified), 'replacing the modified version deletes the old file'); assert(exists(t, t.media[0]));
     assert.equal((await fetch(`${base}/review/testaccount/threads/${t.id}/media/${t.modified.media[0].id}`)).status, 200);
@@ -270,7 +272,8 @@ const { chromium } = require('playwright');
     }
     const goalFor = async (task) => { const before = lastGoal; assert.equal((await api(`/run/${task}`, 'POST')).status, 202); for (let i = 0; lastGoal === before && i < 200; i++) await new Promise(r => setTimeout(r, 25)); };
     await goalFor('comments');
-    assert(lastGoal.includes('learned from their decisions (follow it): - Posts: cats only'), 'runs follow the notes');
+    assert(lastGoal.includes('not which jokes to make') && lastGoal.includes('\n- Posts: cats only'), 'runs get the notes as taste, not material');
+    assert(!lastGoal.includes('Punchlines of the newest modified versions'), 'only content runs get the recent punchlines');
     assert(lastGoal.includes('"approvedComments":[{"text":"every day"') && lastGoal.includes('"rejectedComments":[{"text":"this is so me fr"'), 'the comment run sees earlier decisions');
     finish({ status: 'done', message: 'ok' }); await settle();
     await goalFor('follows');
@@ -536,6 +539,7 @@ const { chromium } = require('playwright');
     // The queue shows what the account is doing.
     assert.equal((await api('/run/content', 'POST')).status, 202);
     await page.locator('#queue li.running', { hasText: 'Find posts' }).waitFor();
+    assert(lastGoal.includes('Punchlines of the newest modified versions: make yours about something else') && lastGoal.includes('"new punchline"'), 'content runs steer away from recent punchlines');
     finish({ status: 'done', message: 'ok' }); await drained(); delete require('../dist/services/review/tasks').runs.testaccount;
     await page.locator('#queue li').waitFor({ state: 'detached' });
 

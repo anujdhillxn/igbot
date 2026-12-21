@@ -13,15 +13,26 @@ const CHECK_MS = 10 * 60 * 1000, RETRY_MS = 60 * 60 * 1000;
 
 export const notesState: Record<string, { running: boolean; message: string; at: number }> = {};
 
-const SYSTEM = `You keep the notes that an Instagram meme page's helpers follow: what the page owner wants, learned only from the owner's decisions in the review queue.
+const SYSTEM = `You keep the notes that an Instagram meme page's helpers follow: the page owner's taste, learned only from the owner's decisions in the review queue.
 You get the current notes and the decisions: what was posted (with the caption the helper suggested, if the owner rewrote it), items rejected, comments approved (with the draft, if rewritten) and rejected, accounts followed and dismissed, and every modified version the owner asked for.
 Rewrite the notes. Rules:
 - Short bullet points under these headings, leaving out empty ones: Posts, Captions, Modified versions, Comments, Follows.
 - Each bullet is a concrete preference a helper can act on ("rejects memes that are mostly text", "posts with an empty caption"), never a list of single decisions.
-- Only write what several decisions show, or what the owner said in an edit instruction. Mark thin evidence "(maybe)". Drop bullets the decisions now contradict.
+- Describe how the owner likes jokes, not which jokes: the register, length and shape of what lands ("a short, odd, specific self-own over two lines") and what misses ("explains the joke", "generic", "restates the premise").
+- The helpers read the notes before every new joke and copy whatever they find there. So never quote or paraphrase a caption, comment or punchline that worked, and don't list the topics or scenarios that worked. Approving a topic the helpers suggested is not asking for more of it: only name a topic the owner asked for in an instruction or kept choosing over the helpers' own ideas. Things that missed may be named briefly, to steer clear of them.
+- Only write what several decisions show, or what the owner said in an edit instruction. Mark thin evidence "(maybe)". Drop bullets the decisions now contradict, and the quoted punchlines and topic lists the current notes have.
 - Several modified versions asked for on one picture mean the earlier ones missed: say what kept missing and what the owner asked for instead.
 - If the owner edited the notes by hand, their lines take priority: keep them unless later decisions clearly contradict them.
 - At most 2,000 characters. Reply with the notes only: no preamble, no closing remarks.`;
+
+// How runs and edits get the notes: as the owner's taste rather than material to copy,
+// with the newest punchlines to stay away from, so one joke that landed doesn't become every joke.
+export function asTaste(username: string, notes: string, recent: string[] = []) {
+    return (notes ? `The taste of @${username}'s owner, learned from their decisions: use it for style and to steer clear of what they reject. ` +
+        `It says how they like jokes, not which jokes to make: the joke comes from the post in front of you, and any instruction from the owner comes first. ` +
+        `Never reuse a punchline, scenario or topic it names.\n${notes}\n` : '') +
+        (recent.length ? `Punchlines of the newest modified versions: make yours about something else, not another take on any of them. ${JSON.stringify(recent)}\n` : '');
+}
 
 async function writeWithSaambha(prompt: string, models: ModelPair = DEFAULT_MODELS.notes): Promise<string> {
     return await runWithSaambha(models, {
