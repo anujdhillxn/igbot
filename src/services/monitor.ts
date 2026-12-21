@@ -1,5 +1,5 @@
 import http from "http";
-import { CDPSession, Page } from "playwright";
+import { Page } from "playwright";
 import { WebSocket, WebSocketServer } from "ws";
 import { IAgent } from "../types/logic";
 
@@ -22,41 +22,10 @@ export const startMonitorServer = (
 };
 
 const watch = (page: Page, ws: WebSocket) => {
-    // The viewer's screen sets the page size while they watch; the agent's own
-    // size comes back when they leave.
-    const original = page.viewportSize();
-    let cdp: CDPSession | null = null;
-    const activeCdp = (): CDPSession | null => cdp;
-    let cssSize = original;
-    let currentScale = 1;
+    // Keep the agent's desktop viewport untouched; viewers scale the stream to fit
+    // their own screen so narrow devices don't break Instagram's desktop layout.
     let open = true;
     let lastFrame = "";
-    let resizing = Promise.resolve();
-    const fit = (width: number, height: number, dpr = 1) => {
-        if (!Number.isFinite(width) || !Number.isFinite(height)) return Promise.resolve();
-        const w = Math.round(Math.min(2560, Math.max(320, width)));
-        const h = Math.round(Math.min(1600, Math.max(400, height)));
-        const scale = Number.isFinite(dpr) ? Math.min(2, Math.max(1, dpr)) : 1;
-        resizing = resizing.then(async () => {
-            if (!open) return;
-            cssSize = { width: w, height: h };
-            currentScale = scale;
-            await page.setViewportSize({ width: w, height: h });
-            if (scale > 1) {
-                cdp = cdp || await page.context().newCDPSession(page);
-                await cdp.send("Emulation.setDeviceMetricsOverride", {
-                    width: w,
-                    height: h,
-                    deviceScaleFactor: scale,
-                    mobile: false,
-                });
-            } else if (cdp) {
-                await cdp.send("Emulation.clearDeviceMetricsOverride").catch(() => {});
-            }
-            lastFrame = "";
-        }).catch(() => {});
-        return resizing;
-    };
 
     ws.on("message", (data) => {
         let msg: any;
@@ -72,12 +41,10 @@ const watch = (page: Page, ws: WebSocket) => {
             case "scroll": return ignore(page.mouse.wheel(msg.x, msg.y));
             case "key": return ignore(page.keyboard.press(msg.key));
             case "text": return ignore(page.keyboard.insertText(msg.text));
-            case "resize": return ignore(fit(msg.width, msg.height, msg.dpr));
         }
     });
 
-    // Screenshots of the page itself rather than Chrome's screencast, which
-    // captures the window and stops lining up with clicks once it's resized.
+    // Screenshots of the page itself rather than Chrome's screencast.
     (async () => {
         while (open && ws.readyState === ws.OPEN) {
             const started = Date.now();
@@ -88,18 +55,10 @@ const watch = (page: Page, ws: WebSocket) => {
                     await new Promise((r) => setTimeout(r, 100));
                     continue;
                 }
-                await resizing;
                 if (!open || ws.readyState !== WebSocket.OPEN) break;
-                const session = activeCdp();
-                let data: string;
-                if (currentScale > 1 && session) {
-                    const shot = await session.send("Page.captureScreenshot", { format: "png" });
-                    data = shot.data;
-                } else {
-                    const shot = await page.screenshot({ type: "png", timeout: 5000, animations: "allow", caret: "initial" });
-                    data = shot.toString("base64");
-                }
-                const size = cssSize || page.viewportSize();
+                const shot = await page.screenshot({ type: "png", timeout: 5000, animations: "allow", caret: "initial" });
+                const data = shot.toString("base64");
+                const size = page.viewportSize();
                 let url = "";
                 try { url = page.url(); } catch (_e) {}
                 if (open && ws.readyState === WebSocket.OPEN && data !== lastFrame && size) {
@@ -116,16 +75,6 @@ const watch = (page: Page, ws: WebSocket) => {
 
     ws.on("close", () => {
         open = false;
-        (async () => {
-            await resizing.catch(() => {});
-            const session = activeCdp();
-            if (session) {
-                await session.send("Emulation.clearDeviceMetricsOverride").catch(() => {});
-                await session.detach().catch(() => {});
-                cdp = null;
-            }
-            if (original) await page.setViewportSize(original).catch(() => {});
-        })();
     });
 };
 

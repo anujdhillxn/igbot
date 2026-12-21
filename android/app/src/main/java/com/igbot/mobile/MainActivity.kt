@@ -10,6 +10,7 @@ import android.content.res.ColorStateList
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Color
+import android.graphics.Matrix
 import android.graphics.RectF
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
@@ -26,6 +27,7 @@ import android.util.Base64
 import android.util.LruCache
 import android.view.Gravity
 import android.view.MotionEvent
+import android.view.ScaleGestureDetector
 import android.view.View
 import android.view.ViewConfiguration
 import android.view.ViewGroup
@@ -107,9 +109,11 @@ class MainActivity : Activity() {
     private var liveGeneration = 0
     private var livePageW = 0
     private var livePageH = 0
+    private var liveZoom = 1f
+    private var livePanX = 0f
+    private var livePanY = 0f
+    private val liveMatrix = Matrix()
     private var liveConnectedAccount: String? = null
-    private var lastLiveResize: Pair<Int, Int>? = null
-    private val liveResizeTask = Runnable { sendLiveResize() }
     private var editPollRunning = false
     private val editPollTask = Runnable { pollEdits() }
 
@@ -2796,13 +2800,10 @@ class MainActivity : Activity() {
             clipToOutline = true
         }
         liveImage = ImageView(this).apply {
-            scaleType = ImageView.ScaleType.FIT_CENTER
+            scaleType = ImageView.ScaleType.MATRIX
             contentDescription = "Live account browser"
             addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
-                if (liveReady) {
-                    removeCallbacks(liveResizeTask)
-                    postDelayed(liveResizeTask, 150L)
-                }
+                applyLiveMatrix()
             }
         }
         installLiveTouch(liveImage)
@@ -2908,10 +2909,40 @@ class MainActivity : Activity() {
         var lastX = 0f
         var lastY = 0f
         var dragging = false
+        var wasScaling = false
         var lastScrollAt = 0L
+
+        val scaleDetector = ScaleGestureDetector(this, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
+            override fun onScaleBegin(detector: ScaleGestureDetector): Boolean {
+                wasScaling = true
+                dragging = true
+                return true
+            }
+
+            override fun onScale(detector: ScaleGestureDetector): Boolean {
+                val oldZoom = liveZoom
+                val newZoom = (oldZoom * detector.scaleFactor).coerceIn(1f, 4f)
+                if (newZoom != oldZoom) {
+                    val ratio = newZoom / oldZoom
+                    val fx = detector.focusX - view.width / 2f
+                    val fy = detector.focusY - view.height / 2f
+                    livePanX = fx - (fx - livePanX) * ratio
+                    livePanY = fy - (fy - livePanY) * ratio
+                    liveZoom = newZoom
+                    if (liveZoom <= 1.01f) {
+                        liveZoom = 1f
+                        livePanX = 0f
+                        livePanY = 0f
+                    }
+                    applyLiveMatrix()
+                }
+                return true
+            }
+        })
 
         view.setOnTouchListener { v, event ->
             if (liveSocket == null || livePageW <= 0 || livePageH <= 0) return@setOnTouchListener false
+            scaleDetector.onTouchEvent(event)
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     v.parent?.requestDisallowInterceptTouchEvent(true)
@@ -2920,32 +2951,48 @@ class MainActivity : Activity() {
                     lastX = event.x
                     lastY = event.y
                     dragging = false
+                    wasScaling = false
+                    true
+                }
+                MotionEvent.ACTION_POINTER_DOWN -> {
+                    wasScaling = true
+                    dragging = true
                     true
                 }
                 MotionEvent.ACTION_MOVE -> {
+                    if (scaleDetector.isInProgress || event.pointerCount > 1) return@setOnTouchListener true
+                    if (wasScaling) return@setOnTouchListener true
                     val dxTotal = event.x - downX
                     val dyTotal = event.y - downY
                     if (!dragging && (kotlin.math.abs(dxTotal) > slop || kotlin.math.abs(dyTotal) > slop)) {
                         dragging = true
                     }
                     if (dragging) {
-                        val now = System.currentTimeMillis()
-                        if (now - lastScrollAt >= 45L) {
-                            val rect = liveImageRect(view)
-                            val scaleX = if (rect != null && rect.width() > 0f) livePageW.toDouble() / rect.width() else 1.0
-                            val scaleY = if (rect != null && rect.height() > 0f) livePageH.toDouble() / rect.height() else 1.0
-                            val scrollX = (lastX - event.x) * scaleX
-                            val scrollY = (lastY - event.y) * scaleY
+                        if (liveZoom > 1f) {
+                            livePanX += event.x - lastX
+                            livePanY += event.y - lastY
                             lastX = event.x
                             lastY = event.y
-                            lastScrollAt = now
-                            sendLive(JSONObject().put("type", "scroll").put("x", scrollX).put("y", scrollY))
+                            applyLiveMatrix()
+                        } else {
+                            val now = System.currentTimeMillis()
+                            if (now - lastScrollAt >= 45L) {
+                                val rect = liveImageRect(view)
+                                val scaleX = if (rect != null && rect.width() > 0f) livePageW.toDouble() / rect.width() else 1.0
+                                val scaleY = if (rect != null && rect.height() > 0f) livePageH.toDouble() / rect.height() else 1.0
+                                val scrollX = (lastX - event.x) * scaleX
+                                val scrollY = (lastY - event.y) * scaleY
+                                lastX = event.x
+                                lastY = event.y
+                                lastScrollAt = now
+                                sendLive(JSONObject().put("type", "scroll").put("x", scrollX).put("y", scrollY))
+                            }
                         }
                     }
                     true
                 }
                 MotionEvent.ACTION_UP -> {
-                    if (!dragging) {
+                    if (!dragging && !wasScaling) {
                         val mapped = mapLivePoint(view, event.x, event.y)
                         if (mapped != null) {
                             flashTapDot(event.x, event.y)
@@ -2954,9 +3001,36 @@ class MainActivity : Activity() {
                     }
                     true
                 }
-                else -> false
+                else -> true
             }
         }
+    }
+
+    private fun applyLiveMatrix() {
+        if (!::liveImage.isInitialized) return
+        val drawable = liveImage.drawable ?: return
+        val vw = liveImage.width.toFloat()
+        val vh = liveImage.height.toFloat()
+        val dw = drawable.intrinsicWidth.toFloat()
+        val dh = drawable.intrinsicHeight.toFloat()
+        if (vw <= 0f || vh <= 0f || dw <= 0f || dh <= 0f) return
+
+        val baseScale = minOf(vw / dw, vh / dh)
+        val scale = baseScale * liveZoom
+        val scaledW = dw * scale
+        val scaledH = dh * scale
+
+        val maxPanX = maxOf(0f, (scaledW - vw) / 2f)
+        val maxPanY = maxOf(0f, (scaledH - vh) / 2f)
+        livePanX = livePanX.coerceIn(-maxPanX, maxPanX)
+        livePanY = livePanY.coerceIn(-maxPanY, maxPanY)
+
+        val tx = (vw - scaledW) / 2f + livePanX
+        val ty = (vh - scaledH) / 2f + livePanY
+        liveMatrix.reset()
+        liveMatrix.postScale(scale, scale)
+        liveMatrix.postTranslate(tx, ty)
+        liveImage.imageMatrix = liveMatrix
     }
 
     private fun liveImageRect(view: ImageView): RectF? {
@@ -2972,22 +3046,6 @@ class MainActivity : Activity() {
         val pageX = ((touchX - rect.left) / rect.width()) * livePageW
         val pageY = ((touchY - rect.top) / rect.height()) * livePageH
         return pageX.toDouble() to pageY.toDouble()
-    }
-
-    private fun sendLiveResize() {
-        val sock = liveSocket ?: return
-        if (!liveReady) return
-        val wPx = liveImage.width
-        val hPx = liveImage.height
-        if (wPx <= 0 || hPx <= 0) return
-        val density = resources.displayMetrics.density.coerceAtLeast(1f)
-        val w = (wPx / density).toInt().coerceIn(360, 1280)
-        val h = (hPx / density).toInt().coerceIn(400, 1600)
-        val dpr = density.coerceIn(1f, 3f).toDouble()
-        val size = w to h
-        if (lastLiveResize == size) return
-        lastLiveResize = size
-        sock.send(JSONObject().put("type", "resize").put("width", w).put("height", h).put("dpr", dpr).toString())
     }
 
     private fun flashTapDot(x: Float, y: Float) {
@@ -3050,6 +3108,9 @@ class MainActivity : Activity() {
         liveConnectedAccount = name
         livePageW = 0
         livePageH = 0
+        liveZoom = 1f
+        livePanX = 0f
+        livePanY = 0f
         liveStopButton.visibility = View.GONE
         liveImage.setImageDrawable(null)
         updateLiveManualButton(false)
@@ -3072,8 +3133,6 @@ class MainActivity : Activity() {
                     if (isDestroyed || token != liveGeneration) return@runOnUiThread
                     liveReady = true
                     setLiveIndicator(accent, "Waiting for frame…")
-                    if (liveImage.width > 0 && liveImage.height > 0) sendLiveResize()
-                    else liveImage.post { sendLiveResize() }
                 }
             },
             onMessage = { raw ->
@@ -3092,6 +3151,7 @@ class MainActivity : Activity() {
                     livePageW = if (w > 0) w else bitmap.width
                     livePageH = if (h > 0) h else bitmap.height
                     liveImage.setImageBitmap(bitmap)
+                    applyLiveMatrix()
                     liveOverlay.visibility = View.GONE
                     liveStopButton.visibility = View.VISIBLE
                     setLiveIndicator(
@@ -3239,8 +3299,9 @@ class MainActivity : Activity() {
         liveGeneration++
         liveReady = false
         liveConnectedAccount = null
-        lastLiveResize = null
-        if (::liveImage.isInitialized) liveImage.removeCallbacks(liveResizeTask)
+        liveZoom = 1f
+        livePanX = 0f
+        livePanY = 0f
         val sock = liveSocket
         liveSocket = null
         sock?.close()

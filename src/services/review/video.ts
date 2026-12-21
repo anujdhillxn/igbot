@@ -66,6 +66,27 @@ function enableExpr(from?: number, to?: number): string {
     return '';
 }
 
+// Fits a video into a square MP4 with black letterbox/pillarbox bars
+// so reels in an Instagram carousel match the 1080x1080 images without cropping.
+export async function squareFit(bytes: Buffer, size = 1080): Promise<Buffer> {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'igbot-sq-'));
+    try {
+        const input = path.join(dir, 'in.mp4');
+        const out = path.join(dir, 'out.mp4');
+        fs.writeFileSync(input, bytes);
+        const vf = `scale=${size}:${size}:force_original_aspect_ratio=decrease,pad=${size}:${size}:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1,format=yuv420p`;
+        await run(FFMPEG, [
+            '-hide_banner', '-loglevel', 'error', '-y',
+            '-i', input,
+            '-vf', vf,
+            '-map', '0:v:0', '-map', '0:a?',
+            '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '20',
+            '-c:a', 'copy', '-movflags', '+faststart', out,
+        ], { timeout: 10 * 60000, maxBuffer: 16 * 1024 * 1024 });
+        return fs.readFileSync(out);
+    } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+}
+
 // Replays the geometry on the whole reel, puts the painted layer(s) on top (whole-reel or timed),
 // and re-encodes; the audio is copied unchanged.
 export async function render(file: string, geo: Geo[], input: Buffer | TimedLayer[]): Promise<Buffer> {
