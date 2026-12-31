@@ -1,28 +1,26 @@
-import * as fs from "fs";
-import * as path from "path";
 import { execFile } from "child_process";
 import { AgentStatus, IAgent } from "../types/logic";
+import { humanClick } from "./browserTools";
 
-// Saved logins, and handing Instagram's security checks (CAPTCHA, 2FA,
-// "was this you?") to a person, then carrying on once they're through.
+// Hands Instagram's security checks (CAPTCHA, 2FA, "was this you?") and logged-out
+// accounts to a person, then carries on once they're through.
 
-export const SESSIONS_DIR = path.resolve("./media/sessions");
 const CHECK_URL = /recaptcha|challenge|checkpoint|two_factor|auth_platform/;
-const HANDOFF_TIMEOUT_MS = 30 * 60 * 1000;
-
-export const sessionPath = (username: string) =>
-    path.join(SESSIONS_DIR, `${username}.json`);
-
-export const loadSession = (username: string): string | undefined =>
-    fs.existsSync(sessionPath(username)) ? sessionPath(username) : undefined;
-
-export const saveSession = async (agent: IAgent, username: string) => {
-    fs.mkdirSync(SESSIONS_DIR, { recursive: true, mode: 0o700 });
-    await agent.context.storageState({ path: sessionPath(username) });
-    fs.chmodSync(sessionPath(username), 0o600);
-};
 
 export const isSecurityCheck = (url: string) => CHECK_URL.test(url);
+
+// Instagram drops the sessionid cookie when it logs an account out. The URL doesn't tell:
+// a logged-out home page ("Continue as …") has the same address as the feed.
+export const hasSession = async (agent: IAgent) =>
+    (await agent.context.cookies("https://www.instagram.com")).some((c) => c.name === "sessionid" && !!c.value);
+
+// Why the page can't be used without a person, or "" if it can.
+export const blockedReason = async (agent: IAgent) => {
+    const url = agent.page.url();
+    if (isSecurityCheck(url)) return "Instagram is showing a security check.";
+    if (url.includes("/accounts/login") || !(await hasSession(agent))) return "The account is logged out of Instagram.";
+    return "";
+};
 
 export const monitorUrl = (username: string) =>
     `${process.env.PUBLIC_URL || `http://localhost:${process.env.PORT || 5000}`}/monitor/${username}`;
@@ -44,48 +42,76 @@ const notify = (title: string, body: string) => {
 export const dismissPrompts = async (agent: IAgent) => {
     for (const text of ["Not now", "Not Now", "Not Now"]) {
         try {
-            await agent.page
-                .locator(`xpath=//*[text()="${text}"]`)
-                .first()
-                .click({ timeout: 5000 });
+            const handle = await agent.page.waitForSelector(`xpath=//*[text()="${text}"]`, { state: "visible", timeout: 5000 });
+            try {
+                await humanClick(agent.page, handle, 5000);
+            } finally {
+                await handle.dispose().catch(() => {});
+            }
+            await new Promise((r) => setTimeout(r, 300 + Math.random() * 450));
         } catch (_e) {}
     }
 };
 
-// Marks the agent as waiting for a person, tells them where to go, and
-// watches the page until the check is passed (or times out).
+const carryOn = async (agent: IAgent, username: string) => {
+    await dismissPrompts(agent);
+    if (agent.status !== AgentStatus.NEEDS_HUMAN) return; // crashed or stopped meanwhile
+    agent.needs = undefined;
+    agent.status = AgentStatus.IDLE;
+};
+
+// Marks the agent as waiting for a person and tells them where to go. It waits as long as
+// that takes. A login or security check that gets passed is noticed here; for anything
+// else (e.g. "action blocked"), which can't be seen from outside, they say so: resolve().
 export const handOff = (
     agents: Record<string, IAgent>,
     username: string,
-    reason: string
+    reason: string,
+    everyMs = 3000
 ) => {
     const agent = agents[username];
-    agent.status = AgentStatus.NEEDS_HUMAN;
     const where = `Open ${monitorUrl(username)} to solve it.`;
+    if (!agent || agent.status === AgentStatus.NEEDS_HUMAN) return where;
+    agent.status = AgentStatus.NEEDS_HUMAN;
+    agent.needs = reason;
     notify(`igbot: ${username} needs you`, `${reason} ${where}`);
 
-    const started = Date.now();
-    const timer: NodeJS.Timeout = setInterval(async () => {
-        const current = agents[username];
-        if (current !== agent) return clearInterval(timer); // stopped or restarted
-        let url = "";
-        try {
-            url = agent.page.url();
-        } catch (_e) {
-            return clearInterval(timer);
+    void (async () => {
+        const waiting = () => agents[username] === agent && agent.status === AgentStatus.NEEDS_HUMAN;
+        let wasBlocked = false;
+        for (;;) {
+            await new Promise((r) => setTimeout(r, everyMs));
+            if (!waiting()) return; // resolved, stopped or restarted
+            const blocked = await blockedReason(agent).catch(() => "unknown");
+            if (blocked) {
+                wasBlocked ||= blocked !== "unknown";
+                continue;
+            }
+            if (!wasBlocked || !waiting()) continue;
+            await carryOn(agent, username);
+            return notify(`igbot: ${username} is back`, "Logged in again; carrying on.");
         }
-        const onLogin = url.includes("/accounts/login");
-        if (!isSecurityCheck(url) && !onLogin) {
-            clearInterval(timer);
-            await dismissPrompts(agent);
-            await saveSession(agent, username).catch(() => {});
-            agent.status = AgentStatus.IDLE;
-            notify(`igbot: ${username} is back`, "Security check passed; carrying on.");
-        } else if (Date.now() - started > HANDOFF_TIMEOUT_MS) {
-            clearInterval(timer);
-            agent.status = AgentStatus.ERROR;
-            notify(`igbot: ${username} gave up`, "Nobody finished the security check within 30 minutes.");
-        }
-    }, 3000);
+    })();
     return where;
 };
+
+// The person says they've dealt with it.
+export const resolve = async (agents: Record<string, IAgent>, username: string) => {
+    const agent = agents[username];
+    if (agent?.status !== AgentStatus.NEEDS_HUMAN) throw new Error(`${username} isn't waiting for you`);
+    const blocked = await blockedReason(agent);
+    if (blocked) throw new Error(`Not sorted yet: ${blocked}`);
+    await carryOn(agent, username);
+};
+
+// Notices accounts Instagram logged out (or started checking) between runs.
+export const checkLogins = async (agents: Record<string, IAgent>, skip: (username: string) => boolean) => {
+    for (const [username, agent] of Object.entries(agents)) {
+        if (agent.status !== AgentStatus.IDLE || skip(username)) continue;
+        const blocked = await blockedReason(agent).catch(() => "");
+        if (blocked && agent.status === AgentStatus.IDLE) handOff(agents, username, blocked);
+    }
+};
+
+export const startLoginWatch = (agents: Record<string, IAgent>, skip: (username: string) => boolean) =>
+    setInterval(() => void checkLogins(agents, skip), 15_000);

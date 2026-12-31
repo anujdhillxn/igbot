@@ -1,4 +1,4 @@
-import { Page } from 'playwright';
+import { Page } from 'patchright';
 import sharp from 'sharp';
 import path from 'path';
 import fs from 'fs';
@@ -88,11 +88,26 @@ export async function capture(page: Page, username: string, caption: string, not
     }
     const url = new URL(candidate.url);
     if (url.protocol !== 'https:' || !/(^|\.)(cdninstagram\.com|fbcdn\.net|instagram\.com)$/.test(url.hostname)) throw new Error('Unsupported media host');
-    const response = await page.context().request.get(url.toString(), { timeout: 30000, maxRedirects: 0 });
-    if (!response.ok()) throw new Error(`Media download failed (${response.status()})`);
-    const type = response.headers()['content-type'] || '';
-    const bytes = await response.body();
-    if (bytes.length > 80 * 1024 * 1024) throw new Error('Media exceeds 80 MB limit');
+    // Fetch inside the browser so the request uses Chrome's TLS/HTTP2 stack and cache.
+    const fetched = await page.evaluate(async (mediaUrl: string) => {
+        const res = await fetch(mediaUrl, { credentials: 'omit', redirect: 'error' });
+        if (!res.ok) return { ok: false as const, status: res.status };
+        const type = res.headers.get('content-type') || '';
+        const buf = await res.arrayBuffer();
+        if (buf.byteLength > 80 * 1024 * 1024) return { ok: false as const, status: 413 };
+        const u8 = new Uint8Array(buf);
+        const chunks: string[] = [];
+        for (let i = 0; i < u8.length; i += 0x8000) {
+            chunks.push(String.fromCharCode(...u8.subarray(i, i + 0x8000)));
+        }
+        return { ok: true as const, type, b64: btoa(chunks.join('')) };
+    }, url.toString());
+    if (!fetched.ok) {
+        if (fetched.status === 413) throw new Error('Media exceeds 80 MB limit');
+        throw new Error(`Media download failed (${fetched.status})`);
+    }
+    const type = fetched.type;
+    const bytes = Buffer.from(fetched.b64, 'base64');
     if (candidate.video) {
         if (!type.startsWith('video/mp4')) throw new Error('Only MP4 reels are supported');
         return keep(bytes, 'video', 'mp4');

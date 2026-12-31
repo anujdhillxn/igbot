@@ -64,11 +64,11 @@ const { chromium } = require('playwright');
     // Settings: persona and per-task cron schedule.
     assert.equal((await api('/persona', 'PUT', { text: 'casual cat memes' })).status, 200);
     assert.equal(docs.testaccount.persona, 'casual cat memes');
-    let r = await api('/schedule', 'PUT', { schedule: { content: '0 10,19 * * *', likes: '  30  21 * * 1-5 ' } });
+    let r = await api('/schedule', 'PUT', { schedule: { content: '0 10,19 * * *', follows: '  30  21 * * 1-5 ' } });
     assert.equal(r.status, 200);
-    assert.deepEqual(docs.testaccount.schedule, { content: '0 10,19 * * *', comments: '', follows: '', likes: '30 21 * * 1-5', post: '', postComments: '' });
+    assert.deepEqual(docs.testaccount.schedule, { content: '0 10,19 * * *', comments: '', follows: '30 21 * * 1-5', post: '', postComments: '' });
     assert(r.data.nextRuns.content && r.data.nextRuns.comments === null);
-    for (const bad of [{ content: '99 * * * *' }, { content: '0 0 * * * *' }, { likes: 5 }, 'nope'])
+    for (const bad of [{ content: '99 * * * *' }, { content: '0 0 * * * *' }, { follows: 5 }, 'nope'])
       assert.equal((await api('/schedule', 'PUT', { schedule: bad })).status, 400, JSON.stringify(bad));
     assert.equal((await fetch(base + '/review/nosuchaccount')).status, 404);
     assert.equal((await api('')).data.schedule.content, '0 10,19 * * *');
@@ -473,7 +473,32 @@ const { chromium } = require('playwright');
     await page.locator('#schedule-status', { hasText: 'Saved' }).waitFor(); assert.equal(docs.testaccount.schedule.comments, '15 20 * * *');
     await page.getByLabel('Draft comments', { exact: true }).fill('nonsense'); await btn('Save schedule').click();
     await page.locator('#schedule-status', { hasText: 'comments:' }).waitFor(); assert.equal(docs.testaccount.schedule.comments, '15 20 * * *');
-    await page.waitForFunction(() => document.querySelector('[data-run="likes"]').textContent === 'Like posts · 0/40');
+
+    // Limits on what waits for approval, and auto-publishing with its daily numbers.
+    assert.equal(await page.getByLabel('Posts waiting', { exact: true }).inputValue(), '20', 'defaults show');
+    await page.getByLabel('Posts waiting', { exact: true }).fill('5'); await btn('Save limits').click();
+    await page.locator('#limits-status', { hasText: 'Saved' }).waitFor();
+    assert.deepEqual(docs.testaccount.waitingLimits, { content: 5, comments: 10, follows: 30 });
+    for (const bad of [0, 201, 2.5, '7', null]) assert.equal((await api('/limits', 'PUT', { limits: { content: bad, comments: 5, follows: 3 } })).status, 400, String(bad));
+    const auto = (name) => page.getByLabel(name, { exact: true });
+    assert.deepEqual([await auto('Auto post').isChecked(), await auto('Auto comment').isChecked()], [false, false]);
+    const saves = []; page.on('request', q => { if (q.url().endsWith('/auto')) saves.push(q); });
+    await auto('Auto post').check(); await auto('Posts per day').fill('3'); await auto('Likes').fill('25'); await auto('Likes').blur();
+    await page.waitForFunction(() => document.querySelector('#auto-status').textContent === 'Saved'); assert.equal(saves.length, 3, 'each change saves');
+    const savedAuto = { post: { on: true, perDay: 3 }, postComments: { on: false, perDay: 20 }, likesPerDay: 25 };
+    assert.deepEqual(docs.testaccount.autoPublish, savedAuto);
+    assert.deepEqual((await require('../dist/services/accountSettings').allSchedules()).rules.testaccount.auto, savedAuto);
+    await auto('Posts per day').fill('0'); await auto('Posts per day').blur();
+    await page.locator('#auto-status', { hasText: 'Not saved' }).waitFor();
+    await page.waitForFunction(() => document.querySelector('#perday-post').value === '3');
+    await auto('Auto comment').click(); await auto('Auto comment').click();
+    await page.waitForFunction(() => document.querySelector('#auto-status').textContent === 'Saved');
+    assert.deepEqual(docs.testaccount.autoPublish, savedAuto, 'the last of quick changes wins');
+    assert.equal((await api('/auto', 'PUT', { auto: { ...savedAuto, post: { on: 'yes', perDay: 1 } } })).status, 400);
+    assert.equal((await api('/auto', 'PUT', { auto: { ...savedAuto, likesPerDay: -1 } })).status, 400);
+    await page.locator('#panel-settings').evaluate(el => { el.scrollTop = 0; });
+    await page.screenshot({ path: '/tmp/igbot-settings.png' });
+    delete docs.testaccount.autoPublish;
 
     // Posts tab: one list at a time, with pending counts.
     await tab('Posts').click();
@@ -534,9 +559,25 @@ const { chromium } = require('playwright');
     // The queue shows what the account is doing.
     assert.equal((await api('/run/content', 'POST')).status, 202);
     await page.locator('#queue li.running', { hasText: 'Find posts' }).waitFor();
+    { const waiting = store.list('testaccount').filter(t => t.status === 'pending').length;
+      assert(waiting > 0 && lastGoal.includes(`Find up to ${5 - waiting} worthwhile memes`), 'only up to the limit of what waits'); }
     assert(lastGoal.includes('Punchlines of the newest modified versions: make yours about something else') && lastGoal.includes('"new punchline"'), 'content runs steer away from recent punchlines');
     finish({ status: 'done', message: 'ok' }); await drained(); delete require('../dist/services/review/tasks').runs.testaccount;
     await page.locator('#queue li').waitFor({ state: 'detached' });
+
+    docs.testaccount.waitingLimits.content = 1; const goalAtLimit = lastGoal;
+    assert.equal((await api('/run/content', 'POST')).status, 202); await drained();
+    assert.equal(lastGoal, goalAtLimit, 'nothing runs at the limit'); assert.match(require('../dist/services/review/tasks').runs.testaccount.message, /already waiting for approval, the limit is 1/);
+    delete require('../dist/services/review/tasks').runs.testaccount;
+
+    // Looking for posts to comment on also likes them, up to what is left of the day.
+    const liking = async () => { assert.equal((await api('/run/comments', 'POST')).status, 202); for (let i = 0; i < 40 && !/Draft up to/.test(lastGoal); i++) await new Promise(r => setTimeout(r, 25)); const g = lastGoal; finish({ status: 'done', message: 'ok' }); await drained(); lastGoal = ''; return g; };
+    lastGoal = '';
+    assert.match(await liking(), /like the posts you look at with like_post.*up to 10,/);
+    for (let i = 0; i < 40; i++) store.addLike('testaccount', `https://www.instagram.com/p/like${i}/`);
+    assert.doesNotMatch(await liking(), /like_post/);
+    assert.equal((await api('/run/likes', 'POST')).status, 400, 'no run of its own');
+    lastGoal = goalAtLimit; delete require('../dist/services/review/tasks').runs.testaccount;
 
     // Comments tab.
     await tab('Comments').click();

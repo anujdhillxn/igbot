@@ -8,12 +8,13 @@ Each run gives Claude the account's browser and only the tools that run needs. S
 
 | Run | What it does | Touches Instagram? |
 |---|---|---|
-| **Find posts** | Saves about 4–6 memes or reels to the queue, each picture as its own item (carousel slides separately, only the ones worth reposting). Every saved item also gets a modified version in the background (see Reviewing): same premise, different punchline. | No |
-| **Draft comments** | Writes up to 5 comment drafts: on posts from similar accounts, in the home feed, and replies to comments on the account's own posts. | No; each is posted only after you approve it, by **Post comments** |
-| **Find accounts** | Suggests up to 3 accounts with similar content, or ones a big account in the niche recently followed, with the posts it checked. | No; you click Follow on the ones you want |
-| **Like posts** | Likes up to 10 posts that fit the persona, at most 2 per account, at a calm pace. | Yes, directly. At most 40 likes a day; liked posts are logged and never liked twice. |
+| **Find posts** | Saves memes or reels, up to 6 a run, to the queue, each picture as its own item (carousel slides separately, only the ones worth reposting). Every saved item also gets a modified version in the background (see Reviewing): same premise, different punchline. | No |
+| **Draft comments** | Writes comment drafts, up to 5 a run: on posts from similar accounts, in the home feed, and replies to comments on the account's own posts. It likes the posts it looks at, up to 10 a run and 2 per account; liked posts are logged and never liked twice. | Likes, yes. Comments, no: each is posted by **Post comments**, after you approve it or with auto comment on |
+| **Find accounts** | Suggests accounts, up to 3 a run, with similar content, or ones a big account in the niche recently followed, with the posts it checked. | No; you click Follow on the ones you want |
 | **Post carousel** | Posts one carousel of the oldest approved pictures and reels: a random number from 5 to 10, in the order they were approved, each in the version you approved. The caption is the first item's caption. | Yes: only what you approved |
 | **Post comments** | Posts up to 5 approved comments, oldest approval first, one at a time. | Yes: only what you approved |
+
+**Limits** (Settings → Limits): finding posts, comments or accounts stops once this many are already waiting for your approval (20, 10 and 30 by default), also in the middle of a run and when started by button.
 
 **Already posted?** Every saved picture gets a fingerprint. A new one isn't saved if the account already has the same meme, whether posted, waiting, being posted or rejected, even when a repost resized, re-compressed, brightened or re-watermarked it. Find posts is told why and looks for another one. The same template with a different punchline still counts as a new meme. Rejected items keep their fingerprint after their files are deleted. Reels are only caught when the file is identical. Memes posted outside igbot aren't known.
 
@@ -21,7 +22,18 @@ Each run gives Claude the account's browser and only the tools that run needs. S
 
 Each run type has a standard 5-field cron string (minute hour day month weekday, server-local time), set under **Schedule** in the monitor. Empty is off. For example, `0 10,19 * * *` runs at 10:00 and 19:00, and `30 21 * * 1-5` runs at 21:30 on weekdays.
 
-A due run is skipped if the account isn't running. It is also skipped if 20+ pictures or 10+ comments are already waiting for review, or if the day's likes are used up. **Post carousel** is skipped with fewer than 5 approved pictures, and **Post comments** with none approved. If the account is busy or has jobs waiting, the run waits up to 30 minutes for it to free up, then joins the job queue. Only the two posting runs publish, and only what you approved.
+A due run is skipped if the account isn't running. It is also skipped if the account's limit of things waiting for approval is reached, or the day's posts or comments are used up. **Post carousel** is skipped with fewer than 5 approved pictures, and **Post comments** with none approved. If the account is busy or has jobs waiting, the run waits up to 30 minutes for it to free up, then joins the job queue. Only the two posting runs publish, and only what you approved unless auto-publishing is on.
+
+**Auto-publish** (Settings) has:
+
+- **Auto post** and **Auto comment** (off by default; 1 post and 20 comments a day): the posting runs, scheduled or by button, also take drafts you haven't approved. Approved ones still go first, then the oldest waiting. A picture goes out as its modified version if it has one (one still being made is waited for), otherwise as the original, with the suggested caption. Drafts sent this way don't count as your decisions, so runs, notes and stats don't learn from them. While on, the daily number covers everything the run sends; a post is one carousel. While off, there is no daily number and only what you approved goes out.
+- **Likes** (40 a day): the most Draft comments may like. There is no separate likes run, so while enough comments wait for approval to stop Draft comments, nothing is liked either. 0 turns likes off.
+
+A day is the calendar day, server time.
+
+## When an account needs you
+
+A security check, a logged-out account, or anything a run hands over marks the account **needs you**. Nothing runs on it until that's sorted. igbot checks idle accounts for this every 15 seconds. It sends a desktop notification, and the igbot Android app (in pc-remote) sends a phone one at its next check, about every 15 minutes on the same Wi-Fi. A login or security check that gets passed is noticed by itself; for anything else, press **It's sorted** in the live view. It waits as long as it takes.
 
 ## Job queue
 
@@ -68,7 +80,7 @@ Each job picks its model with an environment variable in `.env`; a plain name (`
 |---|---|---|
 | Modified versions | `EDIT_MODEL` | opus |
 | Find posts, draft comments, posting, operator goals | `GOAL_MODEL` | sonnet |
-| Like posts, find accounts | `LIGHT_MODEL` | haiku |
+| Find accounts | `LIGHT_MODEL` | haiku |
 | Notes | `NOTES_MODEL` | `GOAL_MODEL`, then sonnet |
 
 `ollama:<model>` (for example `ollama:glm-5.4:cloud`) runs a job on the local Ollama server through its Anthropic-compatible API instead (`OLLAMA_URL`, default `http://localhost:11434`). Every job except notes sends pictures, so pick a model whose `ollama show` lists vision. In a side-by-side test, `deepseek-v4.1-flash` made rougher edits than Opus: boxes too big, old text peeking out.
