@@ -1,7 +1,7 @@
 import fs from 'fs';
 import path from 'path';
 import { randomUUID, createHash } from 'crypto';
-import { Fingerprint, fingerprint, sameMeme } from './fingerprint';
+import { Fingerprint, sameMeme } from './fingerprint';
 
 // The local review queue, under media/review/<account>/ (or REVIEW_DIR):
 //   <item id>/thread.json + media     found pictures/reels, one each, optionally with a modified version;
@@ -54,7 +54,7 @@ export interface Comment {
 export type SuggestionStatus = 'pending' | 'followed' | 'dismissed';
 export interface Suggestion {
     username: string; reason: string; evidence: string[]; via?: string; checkedAt: string;
-    status?: SuggestionStatus; // missing means pending (older files)
+    status: SuggestionStatus;
     result?: string; handledAt?: string;
 }
 export interface Like { url: string; likedAt: string; }
@@ -103,17 +103,9 @@ export const hashOf = (bytes: Buffer) => createHash('sha256').update(bytes).dige
 // An item already holding these exact bytes (original or modified), so the same picture isn't saved twice.
 export const findByHash = (username: string, hash: string) => list(username).find(t => allMedia(t).some(m => m.hash === hash));
 // An item of this account (posted, waiting, being posted, or rejected) showing the
-// same meme, by fingerprint. Pictures saved before fingerprints existed get one now.
-export async function findSameMeme(username: string, fp: Fingerprint) {
+// same meme, by fingerprint.
+export function findSameMeme(username: string, fp: Fingerprint) {
     for (const t of list(username)) {
-        let changed = false;
-        for (const m of allMedia(t)) {
-            if (m.fp || m.kind !== 'image') continue;
-            const file = path.join(threadDir(username, t.id), m.file);
-            if (!fs.existsSync(file)) continue;
-            m.fp = await fingerprint(fs.readFileSync(file)); changed = true;
-        }
-        if (changed) save(t);
         if ([...allMedia(t).map(m => m.fp), ...(t.seen || [])].some(x => x && sameMeme(x, fp))) return t;
     }
     return undefined;
@@ -298,13 +290,13 @@ export function recoverPublishing() {
 // ---- suggestions and likes ----
 
 const suggestionsFile = (username: string) => path.join(accountDir(username), 'suggestions.json');
-export const suggestions = (username: string): Suggestion[] => read<Suggestion[]>(suggestionsFile(username), []).map(x => ({ ...x, status: x.status || 'pending' }));
+export const suggestions = (username: string): Suggestion[] => read<Suggestion[]>(suggestionsFile(username), []);
 // Newest first. Keeps up to 30 open suggestions; handled ones are kept so they aren't suggested again.
 function saveSuggestions(username: string, all: Suggestion[]) {
     const open = all.filter(x => x.status === 'pending').slice(0, 30), done = all.filter(x => x.status !== 'pending').slice(0, 200);
     write(suggestionsFile(username), all.filter(x => open.includes(x) || done.includes(x)));
 }
-export function suggest(username: string, item: Suggestion) {
+export function suggest(username: string, item: Omit<Suggestion, 'status'>) {
     const all = suggestions(username), old = all.find(x => x.username === item.username);
     if (old && old.status !== 'pending') throw new Error(`@${item.username} was already ${old.status}`);
     const saved = { ...item, status: 'pending' as const };

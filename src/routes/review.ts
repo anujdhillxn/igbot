@@ -1,10 +1,8 @@
 import express, { Request, Response } from 'express';
-import fs from 'fs';
 import path from 'path';
 import * as store from '../services/review/store';
 import * as settings from '../services/accountSettings';
 import { HARNESSES } from '../services/models';
-import * as video from '../services/review/video';
 import { editsFor, startEdit } from '../services/review/editor';
 import { instagram } from '../services/review/follow';
 import { LABELS, LIKES_PER_DAY, runs, startRun } from '../services/review/tasks';
@@ -23,23 +21,6 @@ const route = (fn: (req: Request, res: Response) => unknown) => async (req: Requ
 };
 const agents = (req: Request): Record<string, IAgent> => req.app.locals.agents;
 
-async function threadsWithThumbnails(username: string) {
-    const threads = store.list(username);
-    for (const t of threads) {
-        if (t.status === 'rejected') continue;
-        let changed = false;
-        for (const m of [...t.media, ...(t.modified?.media || [])]) {
-            if (m.kind !== 'video' || m.thumbnail) continue;
-            const file = path.join(store.threadDir(username, t.id), m.file);
-            if (!fs.existsSync(file)) continue;
-            const thumb = await video.thumbnail(file).catch(() => null);
-            if (thumb) { m.thumbnail = thumb.toString('base64'); changed = true; }
-        }
-        if (changed) store.save(t);
-    }
-    return threads;
-}
-
 router.get('/:username/stats', route((req, res) => {
     const username = req.params.username;
     const threads = store.list(username), comments = store.listComments(username), suggs = store.suggestions(username);
@@ -54,7 +35,7 @@ router.get('/:username/stats', route((req, res) => {
 router.get('/:username', route(async (req, res) => {
     const username = req.params.username;
     const { persona, hashtags, schedule, models } = await settings.getSettings(username);
-    const threads = await threadsWithThumbnails(username), comments = store.listComments(username), suggestions = store.suggestions(username);
+    const threads = store.list(username), comments = store.listComments(username), suggestions = store.suggestions(username);
     res.json({
         agentStatus: agentStatusOf(agents(req), username),
         persona, hashtags, schedule, models, harnesses: HARNESSES, nextRuns: settings.nextRuns(schedule), tasks: LABELS,

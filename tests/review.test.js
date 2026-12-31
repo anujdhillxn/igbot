@@ -335,8 +335,7 @@ const { chromium } = require('playwright');
       assert(store.get('testaccount', saved.id).seen.length === 1, 'fingerprint kept after the files are deleted');
       await assert.rejects(found(await sharp(original).resize(600).toBuffer()), /Rejected before/);
       await assert.rejects(found(store.findMedia(store.get('testaccount', t.id), t.media[0].id) && fs.readFileSync(path.join(store.threadDir('testaccount', t.id), t.media[0].file))), /Already posted on @testaccount/,
-        'an old item without a fingerprint gets one and matches');
-      assert(store.get('testaccount', t.id).media[0].fp, 'backfilled');
+        'the same file as a posted item matches');
       store.reject('testaccount', other.id, other.version);
     }
 
@@ -414,15 +413,11 @@ const { chromium } = require('playwright');
       await assert.rejects(st.fill({ left: 0, top: 0, width: 10, height: 10 }, '#000', { from: 1.5, to: 1.0 }), /End time/);
       await assert.rejects((await editor.EditSession.fromBuffer(await sharp(jpg).png().toBuffer())).fill({ left: 0, top: 0, width: 10, height: 10 }, '#000', { from: 0, to: 1 }), /only for reels/);
 
-      // Through the queue: saving a reel stores a JPEG thumbnail in metadata; editing saves one too; legacy reels backfill on GET /review/:username.
+      // Through the queue: saving a reel stores a JPEG thumbnail in metadata; editing saves one too.
       const { saveFound } = require('../dist/services/review/collect');
       const t = await saveFound('testaccount', { bytes: fs.readFileSync(reel), kind: 'video', ext: 'mp4', caption: 'reel caption', source: 'https://www.instagram.com/reel/abc/', note: 'a reel' });
       assert(t.media[0].thumbnail, 'downloaded reel saves a thumbnail in metadata');
       assert.equal((await sharp(Buffer.from(t.media[0].thumbnail, 'base64')).metadata()).format, 'jpeg', 'saved thumbnail is a valid JPEG');
-      // Clear thumbnail to verify legacy backfill via GET /review/:username.
-      delete t.media[0].thumbnail; store.save(t);
-      const fetched = (await api('')).data.threads.find(x => x.id === t.id);
-      assert(fetched.media[0].thumbnail, 'existing reel without thumbnail is backfilled on review fetch');
       editor.startEdit('testaccount', t.id, undefined, 'reel joke', 'run');
       for (let i = 0; i < 400 && editor.edits[`testaccount/${t.id}`]; i++) await new Promise(r => setTimeout(r, 50));
       assert.equal(editor.edits[`testaccount/${t.id}`], undefined, 'the edit finished');
@@ -607,6 +602,6 @@ const { chromium } = require('playwright');
     await cardOf(p2).getByRole('button', { name: 'Reject' }).click(); await cardOf(p2).waitFor({ state: 'detached' });
     assert.equal(await page.locator('#threads .card .pill.approved').count(), 2, 'approved items stay listed until posted');
     assert.deepEqual(errors, []);
-    console.log('PASS: settings (persona, cron schedule), items, multi-item posts (order, versions, group resolve), Claude edits (stubbed) and editing tools (boxes, auto colour), modified versions, rejection, same-meme detection (copies, edits, rejected, backfill), follow suggestions (follow, dismiss, failure), comment drafts (dedupe, edit, approve, failed start, uncertain, resolve, restart recovery), approval history shown to runs, monitor UI (start/stop, tabs, settings, composing a post, follows) desktop/mobile.');
+    console.log('PASS: settings (persona, cron schedule), items, multi-item posts (order, versions, group resolve), Claude edits (stubbed) and editing tools (boxes, auto colour), modified versions, rejection, same-meme detection (copies, edits, rejected), follow suggestions (follow, dismiss, failure), comment drafts (dedupe, edit, approve, failed start, uncertain, resolve, restart recovery), approval history shown to runs, monitor UI (start/stop, tabs, settings, composing a post, follows) desktop/mobile.');
   } finally { if (browser) await browser.close(); await new Promise(r => server.close(r)); fs.rmSync(root, { recursive: true, force: true }); }
 })().catch(e => { console.error(e); process.exitCode = 1; });

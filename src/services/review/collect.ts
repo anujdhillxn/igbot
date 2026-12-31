@@ -38,7 +38,7 @@ export async function saveFound(username: string, x: { bytes: Buffer; kind: stor
             ? await video.squareFit(x.bytes, SQUARE_SIZE)
             : x.bytes;
     const ext = x.kind === 'image' ? 'jpg' : x.kind === 'video' ? 'mp4' : x.ext;
-    const same = store.findByHash(username, store.hashOf(x.bytes)) || store.findByHash(username, store.hashOf(bytes)) || (fp && await store.findSameMeme(username, fp));
+    const same = store.findByHash(username, store.hashOf(x.bytes)) || store.findByHash(username, store.hashOf(bytes)) || (fp && store.findSameMeme(username, fp));
     if (same) throw new Error(`${store.alreadyHave(same)}; not saved. Find a different one.`);
     const slide = store.list(username).filter(t => t.source === x.source).length + 1;
     const saved = store.addMedia(store.create(username, x.caption, x.source, x.note, slide), bytes, x.kind, ext, fp);
