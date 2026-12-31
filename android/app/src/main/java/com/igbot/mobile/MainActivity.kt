@@ -589,13 +589,6 @@ class MainActivity : Activity() {
         tabBarScroll.visibility = View.GONE
         queueBar.visibility = View.GONE
         tabMetaBar.visibility = View.GONE
-        if (result.optString("service") != "igbot" || result.optInt("apiVersion") != 1) {
-            heading.text = "igbot"
-            headerBadge.visibility = View.GONE
-            headingMeta.visibility = View.GONE
-            showBanner("Update the igbot server to use the Android app.", BannerKind.ERROR)
-            return
-        }
         val total = result.getInt("total")
         heading.text = "igbot"
         headerBadge.visibility = View.VISIBLE

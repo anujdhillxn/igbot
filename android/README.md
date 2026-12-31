@@ -21,8 +21,7 @@ cd android
 
 Run igbot on its default port, 5000. Install the PC Remote app from its
 repository, signed with the same key as this one, then `app/build/outputs/apk/debug/app-debug.apk`
-on the phone. To update an existing installation of `com.igbot.mobile`,
-use the same signing key and install without clearing app data.
+on the phone.
 
 Open it: the first connection pairs the phone, unless PC Remote already is.
 Match the code on both devices before approving on the desktop. Check the

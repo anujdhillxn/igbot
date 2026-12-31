@@ -112,8 +112,6 @@ class Api(context: Context) {
             summaryAccounts.put(item)
         }
         return JSONObject()
-            .put("service", "igbot")
-            .put("apiVersion", 1)
             .put("total", grandTotal)
             .put("accounts", summaryAccounts)
     }

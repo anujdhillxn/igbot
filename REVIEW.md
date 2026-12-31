@@ -50,7 +50,7 @@ Under `media/review/<account>/` (or `REVIEW_DIR`):
 - `suggestions.json`: accounts to follow, and which were followed or dismissed.
 - `likes.json`: the like log.
 
-Rejected drafts keep their metadata but their media is deleted; published files stay for history. MongoDB holds account logins, personas and schedules. The 2024 images, captions and video lists stored there are no longer read.
+Rejected drafts keep their metadata but their media is deleted; published files stay for history. MongoDB holds account logins, personas and schedules.
 
 ## Dependencies and tests
 

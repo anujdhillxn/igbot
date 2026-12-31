@@ -3,7 +3,6 @@ import { ModelSettings } from "../services/models";
 
 // One document per Instagram account: its login, the persona its runs write for,
 // hashtags appended to carousel posts, and a cron schedule per task. Drafts, comments and suggestions live in media/review/.
-// Older documents may still carry 2024 fields (images, videos); they are ignored.
 
 // post and postComments publish what the user approved; the rest find and draft things to review.
 export const TASKS = ["content", "comments", "follows", "likes", "post", "postComments"] as const;
