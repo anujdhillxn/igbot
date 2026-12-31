@@ -1,28 +1,40 @@
 import { z } from 'zod';
-import { Page } from 'playwright';
-import { Task } from '../../models/account';
+import { ElementHandle, Page } from 'patchright';
+import { Auto, Limits, Task } from '../../models/account';
 import { AgentStatus, IAgent } from '../../types/logic';
 import { runGoal } from '../goalAgent';
 import { isManual } from '../agent';
-import { humanClick } from '../browserTools';
+import { humanClick, randomWait } from '../browserTools';
 import * as settings from '../accountSettings';
 import * as store from './store';
 import { capture, postUrl } from './collect';
 import { startEdit } from './editor';
 import { asTaste } from './notes';
 import { enqueue, jobs } from './queue';
-import { postCarousel, postComments } from './publish';
+import { overDaily, postCarousel, postComments } from './publish';
 
 // The four kinds of run. Each gives Claude the account's browser for reading
 // (goto, scroll, observe, read_page) plus only the tools its job needs:
 //   content   save found posts to the queue, optionally with a modified version
-//   comments  write comment drafts for approval (nothing is posted)
+//   comments  write comment drafts for approval (nothing is posted), and like the posts it looks at
 //   follows   suggest accounts to follow (nothing is followed)
-//   likes     like posts directly, capped per run and per day
+// Finding stops once the account's limit of things waiting for approval is reached.
 
+export const PER_RUN = { content: 6, comments: 5, follows: 3 };
 export const LIKES_PER_RUN = 10;
-export const LIKES_PER_DAY = 40;
-export const LABELS: Record<Task, string> = { content: 'Find posts', comments: 'Draft comments', follows: 'Find accounts', likes: 'Like posts', post: 'Post carousel', postComments: 'Post comments' };
+
+const waitingCount = (username: string, task: keyof Limits) =>
+    (task === 'content' ? store.list(username) : task === 'comments' ? store.listComments(username) : store.suggestions(username)).filter(x => x.status === 'pending').length;
+
+// Why the account's settings rule this run out now, or ''.
+export function stopReason(username: string, task: Task, limits: Limits, auto: Auto) {
+    if (task === 'post' || task === 'postComments') return overDaily(username, task, auto);
+    const waiting = waitingCount(username, task);
+    return waiting >= limits[task] ? `${waiting} already waiting for approval, the limit is ${limits[task]}` : '';
+}
+// How many this run may do: its usual number, or what is left up to the account's limit.
+const room = (username: string, task: keyof Limits, limits: Limits) => Math.min(PER_RUN[task], limits[task] - waitingCount(username, task));
+export const LABELS: Record<Task, string> = { content: 'Find posts', comments: 'Draft comments', follows: 'Find accounts', post: 'Post carousel', postComments: 'Post comments' };
 
 export const runs: Record<string, { task: Task; running: boolean; message: string }> = {};
 
@@ -63,11 +75,11 @@ export function busyReason(agents: Record<string, IAgent>, username: string) {
 }
 
 // Queues a run; it starts once the account is idle and the jobs before it are done.
-export function startRun(agents: Record<string, IAgent>, username: string, task: Task) {
+export function startRun(agents: Record<string, IAgent>, username: string, task: Task, auto?: Auto) {
     if (!(task in LABELS)) throw new Error('Unknown task');
-    // Posting tasks put approved drafts into the queue as publish jobs.
+    // Posting tasks put approved drafts (on auto, any draft) into the queue as publish jobs.
     if (task === 'post' || task === 'postComments') {
-        const n = task === 'post' ? postCarousel(agents, username) : postComments(agents, username);
+        const n = task === 'post' ? postCarousel(agents, username, auto) : postComments(agents, username, auto);
         runs[username] = { task, running: false, message: task === 'post' ? `Post carousel: queued a carousel of ${n}` : `Post comments: queued ${n} comment${n > 1 ? 's' : ''}` };
         return runs[username];
     }
@@ -78,7 +90,10 @@ export function startRun(agents: Record<string, IAgent>, username: string, task:
             const page = agents[username].page;
             const acct = await settings.getSettings(username);
             const persona = acct.persona.trim() || '(none set; infer it from the account itself)';
-            const plan = makePlan({ tool, page, username, read: new Set<string>() });
+            const stop = stopReason(username, task, acct.limits, acct.auto);
+            if (stop) { runs[username] = { task, running: false, message: `${LABELS[task]}: stopped, ${stop}.` }; return; }
+            const limit = room(username, task, acct.limits);
+            const plan = makePlan({ tool, page, username, read: new Set<string>(), limit, likes: Math.max(0, Math.min(LIKES_PER_RUN, acct.auto.likesPerDay - store.likesToday(username))), capped: capper(limit) });
             const learned = asTaste(username, store.notes(username).text, task === 'content' ? store.recentPunchlines(username) : []);
             const outcome = await runGoal(agents, username, `${plan.goal}\n\nPersona of @${username}: ${persona}${learned && '\n\n' + learned.trim()}`, plan.turns,
                 { tools: plan.tools, instructions: `${plan.rules} ${READ_ONLY}`, models: plan.models || acct.models.goal });
@@ -89,8 +104,20 @@ export function startRun(agents: Record<string, IAgent>, username: string, task:
     } });
 }
 
-interface Ctx { tool: typeof tool; page: Page; username: string; read: Set<string> }
+type Capped = <T>(work: () => Promise<T>) => Promise<T>;
+interface Ctx { tool: typeof tool; page: Page; username: string; read: Set<string>; limit: number; likes: number; capped: Capped }
 interface Plan { goal: string; turns: number; tools: McpTool[]; rules: string; models?: ModelPair }
+
+// Lets work through until `limit` of it has succeeded. The slot is taken up front, so
+// calls made at the same time can't pass the limit together, and given back on failure.
+export function capper(limit: number, then = 'finish now'): Capped {
+    let used = 0;
+    return async work => {
+        if (used >= limit) throw new Error(`This run's limit of ${limit} is reached; ${then}`);
+        used++;
+        try { return await work(); } catch (e) { used--; throw e; }
+    };
+}
 
 // Tool whose errors go back to Claude as text instead of ending the run.
 const safe = (ctx: Ctx, name: string, description: string, shape: any, fn: (input: any) => Promise<any>) =>
@@ -123,7 +150,7 @@ const PLANS: Record<Exclude<Task, 'post' | 'postComments'>, (ctx: Ctx) => Plan> 
         return {
             turns: 65,
             rules: 'This is a read-only Instagram session: do not post, like, follow, comment or message. Only save local drafts through the tools.',
-            goal: `Find about 4-6 worthwhile memes (pictures or reels) that @${ctx.username} could repost, and save each to the review queue with save_thread. ` +
+            goal: `Find up to ${ctx.limit} worthwhile memes (pictures or reels) that @${ctx.username} could repost, and save each to the review queue with save_thread. ` +
                 `Each saved picture is its own item; the user approves the good ones, and approved items from any posts are later posted together as carousels of 5-10. ` +
                 `Look at this account's profile and several posts first, then find content through its following list, credited creators or Explore. ` +
                 `Open each post and look at it before saving. In a carousel, save only the slides worth reposting (next_slide between them). ` +
@@ -134,17 +161,25 @@ const PLANS: Record<Exclude<Task, 'post' | 'postComments'>, (ctx: Ctx) => Plan> 
                 readPage(ctx),
                 safe(ctx, 'save_thread', 'Save the visible image or reel of the open post to the review queue as one item (returns its id as threadId). It also gets a modified version, made in the background. For more carousel slides, next_slide and call again. Does not publish.',
                     { caption: z.string().max(2200), note: z.string().max(1000), edit_idea: z.string().max(500).optional() },
-                    async i => {
+                    i => ctx.capped(async () => {
                         const t = await capture(ctx.page, ctx.username, i.caption, i.note);
                         if (t.media[0]) startEdit(ctx.username, t.id, undefined, i.edit_idea ?? '', 'run');
                         return t;
-                    }),
+                    })),
                 safe(ctx, 'next_slide', 'Advance one slide within the open post carousel.', {}, async () => {
-                    const scope = ctx.page.locator('[role=dialog]').last();
-                    const article = await scope.count() ? scope : ctx.page.locator('article').first();
-                    const next = article.locator('button[aria-label="Next"]').first();
-                    if (!await next.count()) throw new Error('No carousel next button');
-                    await humanClick(ctx.page, next); await ctx.page.waitForTimeout(1000); return 'Advanced; observe before saving';
+                    const handle = (await ctx.page.evaluateHandle(() => {
+                        const dialogs = document.querySelectorAll('[role=dialog]');
+                        const scope = dialogs[dialogs.length - 1] || document.querySelector('article') || document.querySelector('main');
+                        return scope ? scope.querySelector('button[aria-label="Next"]') : null;
+                    })).asElement() as ElementHandle<Element> | null;
+                    if (!handle) throw new Error('No carousel next button');
+                    try {
+                        await humanClick(ctx.page, handle);
+                    } finally {
+                        await handle.dispose().catch(() => {});
+                    }
+                    await randomWait(800, 1600);
+                    return 'Advanced; observe before saving';
                 }),
             ],
         };
@@ -153,7 +188,7 @@ const PLANS: Record<Exclude<Task, 'post' | 'postComments'>, (ctx: Ctx) => Plan> 
     follows: (ctx) => ({
         turns: 60,
         rules: 'This is a read-only Instagram session: do not follow, like, post, comment or message. Only save suggestions through the tool.',
-        goal: `Find up to 3 accounts @${ctx.username} should follow, for the user to follow by hand. Two ways to find them:\n` +
+        goal: `Find up to ${ctx.limit} accounts @${ctx.username} should follow, for the user to follow by hand. Two ways to find them:\n` +
             `1. Similar content: through this account's following list, creators credited or tagged in its niche, or Explore.\n` +
             `2. Recent follows of a big public account in the same niche: open that account's following list (newest follows are near the top) and look at the first entries.\n` +
             `For each candidate, open its profile and at least 2 posts with read_page, then call suggest_account with the specific content overlap. ` +
@@ -163,7 +198,7 @@ const PLANS: Record<Exclude<Task, 'post' | 'postComments'>, (ctx: Ctx) => Plan> 
             readPage(ctx),
             safe(ctx, 'suggest_account', 'Save a follow suggestion. You must be on the candidate\'s profile and have used read_page on at least 2 of its posts. Never follows.',
                 { reason: z.string().min(20).max(1200), evidence: z.array(z.string().url()).min(2).max(5), via: z.string().max(200).optional() },
-                async i => {
+                i => ctx.capped(async () => {
                     const match = new URL(ctx.page.url()).pathname.match(/^\/([\w.]+)\/$/);
                     if (!match || ['explore', 'reels', 'direct', 'accounts'].includes(match[1]) || match[1] === ctx.username) throw new Error('Open the suggested account profile first');
                     if (await ctx.page.getByRole('button', { name: 'Following', exact: true }).count()) throw new Error('Already followed; find another account');
@@ -174,26 +209,28 @@ const PLANS: Record<Exclude<Task, 'post' | 'postComments'>, (ctx: Ctx) => Plan> 
                         if (!ctx.read.has(pageKey(e))) throw new Error('Use read_page on each evidence post first');
                     }
                     return store.suggest(ctx.username, { username: match[1], reason: i.reason, evidence: i.evidence, via: i.via, checkedAt: new Date().toISOString() });
-                }),
+                })),
         ],
     }),
 
     comments: (ctx) => ({
-        turns: 60,
-        rules: 'This is a read-only Instagram session: do not post, like, follow, comment or message. Comments are only drafted locally for the user to approve.',
-        goal: `Draft up to 5 comments for @${ctx.username}; the user approves each before it is posted. Mix three kinds:\n` +
+        turns: 80,
+        rules: 'Do not post, follow, comment or message' + (ctx.likes ? '; you may like posts, only with like_post' : ' or like') + '. Comments are only drafted locally for the user to approve.',
+        goal: `Draft up to ${ctx.limit} comments for @${ctx.username}; the user approves each before it is posted. Mix three kinds:\n` +
             `- similar: recent posts from accounts with content like this one's.\n` +
             `- feed: posts in this account's home feed.\n` +
             `- reply: answers to comments people left on @${ctx.username}'s own recent posts (open its profile, then its posts).\n` +
             `Open each post, look at it with observe, and read_page to inspect both the post and its existing comments (ignoring spam/bot comments). ${COMMENTS} ` +
             `For replies, skip spam/bot comments and only reply to real people. No self-promotion, no "follow me", no generic praise, no emoji spam. Skip posts where a comment would be odd, and ads. ` +
+            (ctx.likes ? `Also like the posts you look at with like_post, whether or not you draft a comment there: up to ${ctx.likes}, at most 2 per account, at a calm pace. Don't like ads, anything off-topic for the persona, or @${ctx.username}'s own posts. ` : '') +
             `Already drafted (don't repeat): ${JSON.stringify(store.listComments(ctx.username).filter(c => c.status !== 'rejected').slice(0, 30).map(c => c.target))}. ${related(ctx.username)}\n` +
             taste('comment drafts', store.history(ctx.username), ['approvedComments', 'rejectedComments']),
         tools: [
             readPage(ctx),
+            ...(ctx.likes ? [likePost(ctx)] : []),
             safe(ctx, 'draft_comment', 'Save a comment draft for the open post. For a reply, give the comment being answered exactly as it appears. Nothing is posted.',
                 { text: z.string().min(1).max(2200), origin: z.enum(['similar', 'feed', 'reply']), context: z.string().min(10).max(500), replyToAuthor: z.string().max(30).optional(), replyToText: z.string().max(500).optional() },
-                async i => {
+                i => ctx.capped(async () => {
                     const target = requireRead(ctx);
                     let replyTo: store.Comment['replyTo'];
                     if (i.origin === 'reply') {
@@ -203,44 +240,41 @@ const PLANS: Record<Exclude<Task, 'post' | 'postComments'>, (ctx: Ctx) => Plan> 
                         replyTo = { author: i.replyToAuthor.replace(/^@/, ''), text: i.replyToText };
                     }
                     return store.createComment(ctx.username, { target, origin: i.origin, context: i.context, replyTo, text: i.text });
-                }),
+                })),
         ],
     }),
 
-    likes: (ctx) => {
-        let liked = 0;
-        return {
-            turns: 60,
-            rules: 'You may like posts only with like_post. Do not post, follow, comment, message or click anything else.',
-            goal: `Like up to ${LIKES_PER_RUN} posts as @${ctx.username}: recent posts from accounts with similar content and posts in its home feed that fit the persona. ` +
-                `Open each post, read_page, then like_post. Go at a calm pace, spread likes across accounts (at most 2 per account), and skip ads and anything off-topic. ${related(ctx.username)}`,
-            tools: [
-                readPage(ctx),
-                safe(ctx, 'like_post', 'Like the open post. Refuses posts already liked and stops at the run and daily limits.', {}, async () => {
-                    if (liked >= LIKES_PER_RUN) throw new Error(`Run limit of ${LIKES_PER_RUN} likes reached; finish now`);
-                    if (store.likesSince(ctx.username, 86400000) >= LIKES_PER_DAY) throw new Error(`Daily limit of ${LIKES_PER_DAY} likes reached; finish now`);
-                    const url = requireRead(ctx);
-                    if (store.likes(ctx.username).some(l => l.url === url)) throw new Error('Already liked this post');
-                    const state = await likeButton(ctx.page);
-                    if (state === 'Unlike') { store.addLike(ctx.username, url); throw new Error('Already liked this post'); }
-                    if (!state) throw new Error('No like button for this post');
-                    await humanClick(ctx.page, ctx.page.locator('[data-igbot-like]'));
-                    await ctx.page.waitForTimeout(1500);
-                    if (await likeButton(ctx.page) !== 'Unlike') throw new Error('The like did not register');
-                    store.addLike(ctx.username, url); liked++;
-                    await pause(4, 10);
-                    return { liked: url, thisRun: liked, remaining: LIKES_PER_RUN - liked };
-                }),
-            ],
-        };
-    },
 };
 
-// Marks the open post's own like button (the largest heart, not the small ones on comments)
-// and returns whether it reads Like or Unlike.
-async function likeButton(page: Page): Promise<'Like' | 'Unlike' | null> {
-    return page.evaluate(() => {
-        document.querySelectorAll('[data-igbot-like]').forEach(e => e.removeAttribute('data-igbot-like'));
+// Likes the open post, up to this run's share of the day's likes.
+const likePost = (ctx: Ctx) => {
+    const capped = capper(ctx.likes, 'no more likes, carry on with the comments');
+    return safe(ctx, 'like_post', 'Like the open post, after read_page. Refuses posts already liked and stops at the limit.', {}, () => capped(async () => {
+        const url = requireRead(ctx);
+        if (store.likes(ctx.username).some(l => l.url === url)) throw new Error('Already liked this post');
+        const btn = await likeButton(ctx.page);
+        if (!btn) throw new Error('No like button for this post');
+        try {
+            if (btn.state === 'Unlike') { store.addLike(ctx.username, url); throw new Error('Already liked this post'); }
+            await humanClick(ctx.page, btn.handle);
+        } finally {
+            await btn.handle.dispose().catch(() => {});
+        }
+        await randomWait(1100, 2200);
+        const after = await likeButton(ctx.page);
+        const confirmed = after?.state === 'Unlike';
+        await after?.handle.dispose().catch(() => {});
+        if (!confirmed) throw new Error('The like did not register');
+        store.addLike(ctx.username, url);
+        await pause(4, 10);
+        return { liked: url };
+    }));
+};
+
+// Finds the open post's own like button (the largest heart, not the small ones on comments)
+// without mutating the DOM, returning its state and ElementHandle.
+async function likeButton(page: Page): Promise<{ state: 'Like' | 'Unlike'; handle: ElementHandle<Element> } | null> {
+    const res = await page.evaluateHandle(() => {
         const dialogs = document.querySelectorAll('[role=dialog]');
         const scope = dialogs[dialogs.length - 1] || document.querySelector('main') || document.body;
         const hearts = Array.from(scope.querySelectorAll('svg[aria-label="Like"], svg[aria-label="Unlike"]'))
@@ -249,7 +283,18 @@ async function likeButton(page: Page): Promise<'Like' | 'Unlike' | null> {
             .sort((a, b) => b.size - a.size);
         if (!hearts.length) return null;
         const button = hearts[0].svg.closest('button, [role=button]') || hearts[0].svg;
-        button.setAttribute('data-igbot-like', '1');
-        return hearts[0].svg.getAttribute('aria-label') as 'Like' | 'Unlike';
+        return { state: hearts[0].svg.getAttribute('aria-label') as 'Like' | 'Unlike', button };
     });
+    try {
+        const stateProp = await res.getProperty('state');
+        const state = (await stateProp.jsonValue()) as 'Like' | 'Unlike' | undefined;
+        await stateProp.dispose();
+        if (state !== 'Like' && state !== 'Unlike') return null;
+        const btnProp = await res.getProperty('button');
+        const handle = btnProp.asElement() as ElementHandle<Element> | null;
+        if (!handle) { await btnProp.dispose(); return null; }
+        return { state, handle };
+    } finally {
+        await res.dispose().catch(() => {});
+    }
 }

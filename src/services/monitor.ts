@@ -1,7 +1,8 @@
 import http from "http";
-import { Page } from "playwright";
+import { Page } from "patchright";
 import { WebSocket, WebSocketServer } from "ws";
 import { IAgent } from "../types/logic";
+import { getCursor, humanType, setCursor } from "./browserTools";
 import { fromOwnPages } from "./ownPages";
 
 // Live view of an account's browser at /monitor: streams screenshots of the page
@@ -27,6 +28,12 @@ const watch = (page: Page, ws: WebSocket) => {
     // their own screen so narrow devices don't break Instagram's desktop layout.
     let open = true;
     let lastFrame = "";
+    let lastCursor = "";
+    let keyQueue: Promise<unknown> = Promise.resolve();
+
+    const enqueueKey = (fn: () => Promise<unknown>) => {
+        keyQueue = keyQueue.then(fn, fn).catch(() => {});
+    };
 
     ws.on("message", (data) => {
         let msg: any;
@@ -37,11 +44,15 @@ const watch = (page: Page, ws: WebSocket) => {
         }
         const ignore = (p: Promise<unknown>) => p.catch(() => {});
         switch (msg.type) {
-            case "click": return ignore(page.mouse.click(msg.x, msg.y));
-            case "move": return ignore(page.mouse.move(msg.x, msg.y));
+            case "click":
+                setCursor(page, msg.x, msg.y, false);
+                return ignore(page.mouse.click(msg.x, msg.y, { delay: 35 + Math.random() * 60 }));
+            case "move":
+                setCursor(page, msg.x, msg.y, false);
+                return ignore(page.mouse.move(msg.x, msg.y));
             case "scroll": return ignore(page.mouse.wheel(msg.x, msg.y));
-            case "key": return ignore(page.keyboard.press(msg.key));
-            case "text": return ignore(page.keyboard.insertText(msg.text));
+            case "key": return enqueueKey(() => page.keyboard.press(msg.key, { delay: 35 + Math.random() * 65 }));
+            case "text": return enqueueKey(() => humanType(page, msg.text, { typos: false }));
         }
     });
 
@@ -59,12 +70,17 @@ const watch = (page: Page, ws: WebSocket) => {
                 if (!open || ws.readyState !== WebSocket.OPEN) break;
                 const shot = await page.screenshot({ type: "png", timeout: 5000, animations: "allow", caret: "initial" });
                 const data = shot.toString("base64");
-                const size = page.viewportSize();
+                const size =
+                    page.viewportSize() ||
+                    (await page.evaluate(() => ({ width: window.innerWidth, height: window.innerHeight })).catch(() => null));
+                const cursor = getCursor(page) || null;
+                const cursorKey = cursor ? `${Math.round(cursor.x)},${Math.round(cursor.y)},${cursor.down ? 1 : 0}` : "";
                 let url = "";
                 try { url = page.url(); } catch (_e) {}
-                if (open && ws.readyState === WebSocket.OPEN && data !== lastFrame && size) {
+                if (open && ws.readyState === WebSocket.OPEN && (data !== lastFrame || cursorKey !== lastCursor) && size) {
                     lastFrame = data;
-                    ws.send(JSON.stringify({ data, mime: "image/png", width: size.width, height: size.height, url }));
+                    lastCursor = cursorKey;
+                    ws.send(JSON.stringify({ data, mime: "image/png", width: size.width, height: size.height, url, cursor }));
                 }
             } catch (_e) {
                 // Page busy or navigating; try again on the next tick.
@@ -78,26 +94,3 @@ const watch = (page: Page, ws: WebSocket) => {
         open = false;
     });
 };
-
-// Draws the mouse position into the page, so the live view shows where the
-// agent (or the viewer) is pointing.
-export const installCursor = (page: Page) =>
-    page.addInitScript(() => {
-        if (window !== window.parent) return;
-        window.addEventListener("DOMContentLoaded", () => {
-            const dot = document.createElement("igbot-cursor");
-            const style = document.createElement("style");
-            style.textContent = `igbot-cursor { pointer-events: none; position: fixed; top: 0; left: 0; z-index: 2147483647;
-                width: 20px; height: 20px; margin: -10px 0 0 -10px; border: 1px solid white; border-radius: 10px;
-                background: rgba(0,0,0,.4); transition: background .2s; }
-              igbot-cursor.down { transition: none; background: rgba(0,0,0,.9); }`;
-            document.head.appendChild(style);
-            document.body.appendChild(dot);
-            const track = (e: MouseEvent) => {
-                dot.style.left = e.clientX + "px";
-                dot.style.top = e.clientY + "px";
-                dot.classList.toggle("down", e.buttons !== 0);
-            };
-            for (const type of ["mousemove", "mousedown", "mouseup"]) document.addEventListener(type, track as EventListener, true);
-        });
-    });

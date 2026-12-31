@@ -2,6 +2,7 @@ import express, { Request, Response } from "express";
 import Account from "../models/account";
 import { agentStatusOf, isManual, setManual, startAgent, stopAgent } from "../services/agent";
 import { act, observe } from "../services/browserTools";
+import { resolve } from "../services/handoff";
 import { runGoal } from "../services/goalAgent";
 import { pump } from "../services/review/queue";
 
@@ -32,6 +33,7 @@ router.get("/", handle(async (req, res) => {
     res.json(accounts.map(({ username }) => ({
         username,
         status: agentStatusOf(agents, username),
+        needs: agents[username]?.needs ?? null,
         manual: isManual(username),
         url: currentUrl(agents[username]),
     })));
@@ -46,13 +48,20 @@ router.post("/manual", handle(async (req, res) => {
     res.json({ username, manual });
 }));
 
+// Body: { username }. You've dealt with what the account was waiting for; it carries on.
+router.post("/resolve", handle(async (req, res) => {
+    await resolve(req.app.locals.agents, req.body.username);
+    pump(req.app.locals.agents, req.body.username);
+    res.json({ username: req.body.username, status: agentStatusOf(req.app.locals.agents, req.body.username) });
+}));
+
 router.get("/status/:username", handle(async (req, res) => {
     const agent = req.app.locals.agents[req.params.username];
     if (!agent) return res.status(404).json({ message: "Agent not running.", manual: isManual(req.params.username) });
     res.json({ status: agent.status, manual: isManual(req.params.username), url: currentUrl(agent) });
 }));
 
-// Body: { username, width?, height? }. Chrome always runs headless; watch it in the monitor.
+// Body: { username, width?, height? }. Chrome runs headed on a private Xvfb display; watch it in the monitor.
 router.post("/start", handle(async (req, res) => {
     const { code, message } = await startAgent(
         req.app.locals.agents,

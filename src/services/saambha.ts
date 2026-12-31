@@ -166,7 +166,7 @@ function postCommand(body: Record<string, unknown>, signal?: AbortSignal): Promi
             {
                 hostname: base.hostname,
                 port: base.port || (isHttps ? 443 : 80),
-                path: "/command",
+                path: "/commands",
                 method: "POST",
                 headers: {
                     "Content-Type": "application/json",

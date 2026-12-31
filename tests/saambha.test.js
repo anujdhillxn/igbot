@@ -48,6 +48,10 @@ async function main() {
     // 3. runWithSaambha: primary -> secondary -> tertiary fallback and request payload
     const seen = [];
     const fakeSaambha = http.createServer((req, res) => {
+        if (req.method !== 'POST' || req.url !== '/commands') {
+            res.writeHead(404, { 'Content-Type': 'application/json' }).end(JSON.stringify({ detail: 'Not Found' }));
+            return;
+        }
         const chunks = [];
         req.on('data', (c) => chunks.push(c));
         req.on('end', () => {

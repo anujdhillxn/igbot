@@ -11,7 +11,8 @@ import { fromOwnPages } from "./services/ownPages";
 import { startSchedule } from "./services/schedule";
 import { startQueue } from "./services/review/queue";
 import { startNotes } from "./services/review/notes";
-import { startAllAgents, stopAgent } from "./services/agent";
+import { startLoginWatch } from "./services/handoff";
+import { isManual, startAllAgents, stopAgent } from "./services/agent";
 
 const app = express();
 app.use((req, res, next) => {
@@ -50,6 +51,7 @@ startMonitorServer(server, app.locals.agents);
 startSchedule(app.locals.agents);
 startQueue(app.locals.agents);
 startNotes();
+startLoginWatch(app.locals.agents, isManual);
 
 const port = Number(process.env.PORT || "5000");
 const host = process.env.HOST || "127.0.0.1";

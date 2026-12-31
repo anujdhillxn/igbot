@@ -5,7 +5,7 @@ import * as settings from '../services/accountSettings';
 import { HARNESSES } from '../services/models';
 import { editsFor, startEdit } from '../services/review/editor';
 import { instagram } from '../services/review/follow';
-import { LABELS, LIKES_PER_DAY, runs, startRun } from '../services/review/tasks';
+import { LABELS, runs, startRun } from '../services/review/tasks';
 import { cancel, cancelKey, enqueue, jobs } from '../services/review/queue';
 import { notesState, startRefresh } from '../services/review/notes';
 import { Task } from '../models/account';
@@ -34,14 +34,15 @@ router.get('/:username/stats', route((req, res) => {
 
 router.get('/:username', route(async (req, res) => {
     const username = req.params.username;
-    const { persona, hashtags, schedule, models } = await settings.getSettings(username);
+    const { persona, hashtags, schedule, limits, auto, models } = await settings.getSettings(username);
     const threads = store.list(username), comments = store.listComments(username), suggestions = store.suggestions(username);
     res.json({
-        agentStatus: agentStatusOf(agents(req), username),
-        persona, hashtags, schedule, models, harnesses: HARNESSES, nextRuns: settings.nextRuns(schedule), tasks: LABELS,
+        agentStatus: agentStatusOf(agents(req), username), needs: agents(req)[username]?.needs ?? null,
+        persona, hashtags, schedule, limits, auto, models, harnesses: HARNESSES, nextRuns: settings.nextRuns(schedule), tasks: LABELS,
         threads, comments, suggestions,
         stats: store.statsByWindows(threads, comments, suggestions),
-        likesToday: store.likesSince(username, 86400000), likesPerDay: LIKES_PER_DAY,
+        likesToday: store.likesToday(username), likesPerDay: auto.likesPerDay,
+        postsToday: store.postsToday(username), commentsToday: store.commentsToday(username),
         run: runs[username] || null, edits: editsFor(username), queue: jobs(username),
         notes: { ...store.notes(username), state: notesState[username] || null, since: store.decisionsSince(username, store.notes(username).updatedAt) },
     });
@@ -52,13 +53,21 @@ router.put('/:username/notes', route((req, res) => res.json(store.saveNotes(req.
 router.post('/:username/notes/refresh', route((req, res) => res.status(202).json(startRefresh(req.params.username))));
 router.put('/:username/persona', route(async (req, res) => res.json(await settings.savePersona(req.params.username, req.body.text))));
 router.put('/:username/hashtags', route(async (req, res) => res.json(await settings.saveHashtags(req.params.username, req.body.text))));
-// Body: { schedule: { content, comments, follows, likes, post, postComments } }, each a 5-field cron string or "" for off.
+// Body: { schedule: { content, comments, follows, post, postComments } }, each a 5-field cron string or "" for off.
 router.put('/:username/schedule', route(async (req, res) => {
     const saved = await settings.saveSchedule(req.params.username, req.body.schedule);
     res.json({ ...saved, nextRuns: settings.nextRuns(saved.schedule) });
 }));
+// Body: { limits: { content, comments, follows } }: finding stops while this many wait for approval.
+router.put('/:username/limits', route(async (req, res) => res.json(await settings.saveLimits(req.params.username, req.body.limits))));
+// Body: { auto: { post, postComments, likesPerDay } }, the first two { on, perDay }.
+router.put('/:username/auto', route(async (req, res) => res.json(await settings.saveAuto(req.params.username, req.body.auto))));
 router.put('/:username/models', route(async (req, res) => res.json(await settings.saveModels(req.params.username, req.body.models))));
-router.post('/:username/run/:task', route((req, res) => res.status(202).json(startRun(agents(req), req.params.username, req.params.task as Task))));
+router.post('/:username/run/:task', route(async (req, res) => {
+    const { username, task } = req.params;
+    const { auto } = await settings.getSettings(username);
+    res.status(202).json(startRun(agents(req), username, task as Task, auto));
+}));
 // Takes a job that hasn't started out of the account's queue.
 router.delete('/:username/queue/:id', route((req, res) => res.json(cancel(req.params.username, req.params.id))));
 

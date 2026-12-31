@@ -8,7 +8,7 @@ import { Fingerprint, sameMeme } from './fingerprint';
 //                                     a post is made from one or more of them
 //   comments/<id>.json                comment drafts waiting for approval
 //   suggestions.json                  accounts to follow (followed only when the user clicks Follow)
-//   likes.json                        posts the likes run already liked
+//   likes.json                        posts already liked by igbot
 //   notes.json                        what Claude learned from the user's decisions (the user can edit it)
 // Posted and rejected items, approved and rejected comments, and handled suggestions stay,
 // so history() can show runs what the user approved.
@@ -29,6 +29,8 @@ export interface Thread {
     modified?: { media: Media[]; note: string }; // an edited version of it; posting uses whichever is chosen
     published?: Variant; post?: string; // the version to post (chosen at approval), and the post it went out in
     approvedAt?: string;
+    auto?: boolean;          // approved by auto-publishing, not by the user: says nothing about their taste
+    sentAt?: string;         // when posting it started
     rejectedAt?: string;
     hadModified?: boolean;
     draftCaption?: string;   // the suggested caption, kept when the user posted a different one
@@ -48,6 +50,8 @@ export interface Comment {
     text: string;
     draft?: string;           // the drafted text, kept when the user changed it before approving
     approvedAt?: string;
+    auto?: boolean;          // approved by auto-publishing, not by the user: says nothing about their taste
+    sentAt?: string;
     rejectedAt?: string;
     status: Status; version: number; createdAt: string; updatedAt: string; result?: string;
 }
@@ -168,10 +172,21 @@ export function approve(username: string, id: string, version: unknown, variant:
     Object.assign(t, { caption, published: v, status: 'approved', approvedAt: now() });
     return save(touch(t));
 }
+// Auto-publishing's own approval: the modified version if there is one, with the suggested caption.
+export function autoApprove(t: Thread) {
+    checkPending(t, t.version, 'approved');
+    Object.assign(t, { published: t.modified ? 'modified' : 'original', status: 'approved', approvedAt: now(), auto: true });
+    return save(touch(t));
+}
+export function autoApproveComment(c: Comment) {
+    checkPending(c, c.version, 'approved');
+    Object.assign(c, { status: 'approved', approvedAt: now(), auto: true });
+    return saveComment(touch(c));
+}
 export function unapprove(username: string, id: string, version: unknown) {
     const t = get(username, id);
     checkApproved(t, version);
-    t.status = 'pending'; delete t.published; delete t.approvedAt;
+    t.status = 'pending'; delete t.published; delete t.approvedAt; delete t.auto;
     return save(touch(t));
 }
 export function checkApproved(x: { status: Status; version: number }, version: unknown) {
@@ -238,7 +253,7 @@ export function approveComment(username: string, id: string, version: unknown, t
 export function unapproveComment(username: string, id: string, version: unknown) {
     const c = getComment(username, id);
     checkApproved(c, version);
-    c.status = 'pending'; delete c.approvedAt;
+    c.status = 'pending'; delete c.approvedAt; delete c.auto;
     return saveComment(touch(c));
 }
 export function rejectComment(username: string, id: string, version: unknown) {
@@ -251,11 +266,11 @@ export function rejectComment(username: string, id: string, version: unknown) {
 // ---- shared publish bookkeeping ----
 
 // Back to approved: it goes out with a later post (a carousel picks its items afresh).
-function backToApproved<T extends Thread | Comment>(x: T) { x.status = 'approved'; if ('post' in x) delete x.post; return x; }
+function backToApproved<T extends Thread | Comment>(x: T) { x.status = 'approved'; delete x.sentAt; if ('post' in x) delete x.post; return x; }
 // In the account's job queue; back to approved if taken out before it starts.
 export function markQueued<T extends Thread | Comment>(x: T) { x.status = 'queued'; delete x.result; return touch(x); }
 export function unqueue<T extends Thread | Comment>(x: T, why = 'Taken out of the queue before it was posted; still approved.') { backToApproved(x).result = why; return touch(x); }
-export function markPublishing<T extends Thread | Comment>(x: T) { x.status = 'publishing'; return touch(x); }
+export function markPublishing<T extends Thread | Comment>(x: T) { x.status = 'publishing'; x.sentAt = now(); return touch(x); }
 // After a publish attempt: done → published; never started → back to approved; anything else → uncertain.
 export function finishPublishing<T extends Thread | Comment>(x: T, outcome: { status: string; steps?: string[]; message: string } | Error) {
     if (outcome instanceof Error) x.status = 'uncertain';
@@ -291,9 +306,9 @@ export function recoverPublishing() {
 
 const suggestionsFile = (username: string) => path.join(accountDir(username), 'suggestions.json');
 export const suggestions = (username: string): Suggestion[] => read<Suggestion[]>(suggestionsFile(username), []);
-// Newest first. Keeps up to 30 open suggestions; handled ones are kept so they aren't suggested again.
+// Newest first. Keeps up to 200 open suggestions; handled ones are kept so they aren't suggested again.
 function saveSuggestions(username: string, all: Suggestion[]) {
-    const open = all.filter(x => x.status === 'pending').slice(0, 30), done = all.filter(x => x.status !== 'pending').slice(0, 200);
+    const open = all.filter(x => x.status === 'pending').slice(0, 200), done = all.filter(x => x.status !== 'pending').slice(0, 200);
     write(suggestionsFile(username), all.filter(x => open.includes(x) || done.includes(x)));
 }
 export function suggest(username: string, item: Omit<Suggestion, 'status'>) {
@@ -319,7 +334,14 @@ export function addLike(username: string, url: string) {
     const all = [{ url, likedAt: now() }, ...likes(username).filter(l => l.url !== url)].slice(0, 1000);
     write(path.join(accountDir(username), 'likes.json'), all);
 }
-export const likesSince = (username: string, ms: number) => likes(username).filter(l => Date.now() - Date.parse(l.likedAt) < ms).length;
+// "Today" is the calendar day here, so a once-a-day schedule isn't held back by yesterday's run ending minutes later.
+const today = (iso: string) => new Date(iso).toDateString() === new Date().toDateString();
+export const likesToday = (username: string) => likes(username).filter(l => today(l.likedAt)).length;
+// Posts and comments that went out today, are on their way, or may have gone out.
+const outToday = (x: Thread | Comment) => x.status === 'queued' || x.status === 'publishing' ||
+    ((x.status === 'published' || x.status === 'uncertain') && today(x.sentAt || x.updatedAt));
+export const postsToday = (username: string) => new Set(list(username).filter(outToday).map(t => t.post || t.id)).size;
+export const commentsToday = (username: string) => listComments(username).filter(outToday).length;
 
 // ---- what the user approved ----
 
@@ -329,7 +351,7 @@ const approved = (s: Status) => s === 'approved' || s === 'published' || s === '
 const clip = (x: string | undefined, n = 200) => x && x.length > n ? x.slice(0, n) + '…' : x;
 const newest = <T extends { updatedAt: string }>(a: T, b: T) => b.updatedAt.localeCompare(a.updatedAt);
 export function history(username: string, n = 15) {
-    const items = list(username).sort(newest), groups = new Map<string, Thread[]>();
+    const items = list(username).filter(t => !t.auto).sort(newest), groups = new Map<string, Thread[]>();
     for (const t of items.filter(t => approved(t.status) && t.published)) groups.set(t.post || t.id, [...(groups.get(t.post || t.id) || []), t]);
     // A carousel went out with its first item's caption; the other items' captions weren't used.
     const posts = [...groups.values()].map(g => {
@@ -339,7 +361,7 @@ export function history(username: string, n = 15) {
             about: clip(first.note), ...(first.published === 'modified' ? { modified: clip(first.modified?.note) } : {}), items: g.length,
         };
     });
-    const comments = listComments(username).sort(newest), handled = suggestions(username).filter(x => x.status !== 'pending')
+    const comments = listComments(username).filter(c => !c.auto).sort(newest), handled = suggestions(username).filter(x => x.status !== 'pending')
         .sort((a, b) => (b.handledAt || '').localeCompare(a.handledAt || ''));
     const follow = (status: SuggestionStatus) => handled.filter(x => x.status === status).slice(0, n).map(x => ({ username: x.username, reason: clip(x.reason) }));
     return {
@@ -380,9 +402,9 @@ export function saveNotes(username: string, text: unknown, by: 'claude' | 'user'
 export function decisionsSince(username: string, since: string | null) {
     const after = (x?: string) => !!x && (!since || x > since), done = (s: Status) => approved(s) || s === 'rejected';
     const items = list(username);
-    return items.filter(t => done(t.status) && after(t.updatedAt)).length
+    return items.filter(t => !t.auto && done(t.status) && after(t.updatedAt)).length
         + items.flatMap(t => t.edits || []).filter(e => e.by === 'user' && after(e.at)).length
-        + listComments(username).filter(c => done(c.status) && after(c.updatedAt)).length
+        + listComments(username).filter(c => !c.auto && done(c.status) && after(c.updatedAt)).length
         + suggestions(username).filter(s => s.status !== 'pending' && after(s.handledAt)).length;
 }
 export const accounts = () => fs.existsSync(root)
@@ -421,6 +443,7 @@ export function computeStats(threads: Thread[], comments: Comment[], suggs: Sugg
     const unmodified: DecisionBucket = { approved: 0, rejected: 0 };
     let choseOriginalOverModified = 0;
     for (const t of threads) {
+        if (t.auto) continue;
         if (approved(t.status)) {
             if (!inWindow(t.approvedAt || t.updatedAt, cutoff)) continue;
             if (t.published === 'modified') {
@@ -438,6 +461,7 @@ export function computeStats(threads: Thread[], comments: Comment[], suggs: Sugg
     }
     const commentStats: DecisionBucket & { edited: number } = { approved: 0, rejected: 0, edited: 0 };
     for (const c of comments) {
+        if (c.auto) continue;
         if (approved(c.status)) {
             if (!inWindow(c.approvedAt || c.updatedAt, cutoff)) continue;
             commentStats.approved++;

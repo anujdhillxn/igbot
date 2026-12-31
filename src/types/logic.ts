@@ -1,4 +1,4 @@
-import { Browser, BrowserContext, Page } from "playwright";
+import { Browser, BrowserContext, Page } from "patchright";
 
 declare global {
     namespace Express {
@@ -10,10 +10,11 @@ declare global {
 
 // One running Chrome per Instagram account.
 export interface IAgent {
-    browser: Browser;
+    browser?: Browser | null;
     context: BrowserContext;
     page: Page;
     status: AgentStatus;
+    needs?: string; // why it waits for a person, while NEEDS_HUMAN
 }
 
 export enum AgentStatus {

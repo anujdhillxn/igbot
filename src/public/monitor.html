@@ -115,6 +115,12 @@
   .cron-row span { grid-column: 2; }
   .cron { font: 13px ui-monospace, monospace !important; padding: 6px 8px !important; }
 
+  .limit-row { display: grid; grid-template-columns: 150px 80px; gap: 8px; align-items: center; margin: 8px 0; }
+  .limit-row input { padding: 6px 8px; background: #101010; border: 1px solid #3a3a3a; border-radius: 6px; width: 100%; }
+  .auto-row { display: grid; grid-template-columns: 150px 80px 1fr; gap: 8px; align-items: center; margin: 8px 0; }
+  .auto-row label { cursor: pointer; }
+  .auto-row input[type=number] { padding: 6px 8px; background: #101010; border: 1px solid #3a3a3a; border-radius: 6px; width: 100%; }
+
   /* live view: the account's browser, scaled to fit the tab */
   #panel-live { display: flex; flex-direction: column; overflow: hidden; padding: 0; }
   #live-head { flex: none; display: flex; align-items: center; gap: 12px; padding: 8px 16px; border-bottom: 1px solid var(--line); }
@@ -122,7 +128,11 @@
   .manual-toggle { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; cursor: pointer; user-select: none; white-space: nowrap; }
   .manual-toggle input { accent-color: var(--accent, #2563eb); cursor: pointer; }
   #browser-panel { flex: 1; min-height: 0; overflow: auto; display: flex; padding: 10px; background: #0c0c0c; }
-  #screen { display: block; margin: auto; max-width: 100%; object-fit: fill; cursor: crosshair; outline: none; border-radius: 4px; flex: none; }
+  #screen-wrap { position: relative; margin: auto; flex: none; display: none; }
+  #screen { display: block; max-width: 100%; object-fit: fill; cursor: crosshair; outline: none; border-radius: 4px; }
+  #live-cursor { display: none; pointer-events: none; position: absolute; top: 0; left: 0; width: 20px; height: 20px; margin: -10px 0 0 -10px; border: 1px solid white; border-radius: 10px; background: rgba(0,0,0,.4); transition: background .2s; }
+  #live-cursor.down { transition: none; background: rgba(0,0,0,.9); }
+  #needs-bar { flex: none; padding: 8px 16px; background: #3a2c10; border-bottom: 1px solid var(--line); }
   .zoom-controls { display: inline-flex; align-items: center; gap: 4px; flex: none; }
   .zoom-controls button { padding: 2px 7px; font-size: 12px; min-width: 26px; }
   #zoom-label { font-size: 12px; color: var(--muted); min-width: 40px; text-align: center; font-variant-numeric: tabular-nums; }
@@ -153,13 +163,12 @@
       <div class="row" id="runs">
         <span class="group-label">Find</span>
         <button data-run="content" title="Look for memes to repost">Posts</button>
-        <button data-run="comments" title="Draft comments for you to approve">Comments</button>
+        <button data-run="comments" title="Draft comments, and like the posts it looks at">Comments</button>
         <button data-run="follows" title="Look for similar accounts to follow">Accounts</button>
         <span class="sep"></span>
         <span class="group-label">Do</span>
-        <button data-run="likes">Like posts</button>
-        <button data-run="post" title="Post a carousel of 5–10 approved pictures now">Post carousel</button>
-        <button data-run="postComments" title="Post up to 5 approved comments now">Post comments</button>
+        <button data-run="post" title="Post a carousel of 5–10 pictures now">Post carousel</button>
+        <button data-run="postComments" title="Post up to 5 comments now">Post comments</button>
       </div>
       <p id="runs-off" class="muted">Start the account to run anything.</p>
       <ol id="queue" aria-label="Queue"></ol>
@@ -219,13 +228,30 @@
             <div class="row"><button id="save-notes">Save notes</button><button id="refresh-notes">Update from my decisions</button><span id="notes-status" class="muted" role="status"></span></div>
           </div>
         </div>
+        <div>
         <div class="card">
+          <h3>Limits</h3>
+          <p class="muted">Stops finding more while this many are already waiting for your approval.</p>
+          <div class="limit-row"><label for="limit-content">Posts waiting</label><input type="number" id="limit-content" min="1" max="200"></div>
+          <div class="limit-row"><label for="limit-comments">Comments waiting</label><input type="number" id="limit-comments" min="1" max="200"></div>
+          <div class="limit-row"><label for="limit-follows">Accounts waiting</label><input type="number" id="limit-follows" min="1" max="200"></div>
+          <div class="row"><button id="save-limits">Save limits</button><span id="limits-status" class="muted" role="status"></span></div>
+        </div>
+        <div class="card" style="margin-top: 16px">
+          <h3>Auto-publish</h3>
+          <p class="muted">Does these on the schedule below without your approval. Pictures go out as their modified version if they have one, otherwise the original. With auto post or auto comment off, only what you approved goes out.</p>
+          <div class="auto-row"><label><input type="checkbox" id="auto-post"> Auto post</label><input type="number" id="perday-post" min="1" max="200" aria-label="Posts per day"><span class="muted">posts a day at most · <span id="today-post"></span> today</span></div>
+          <div class="auto-row"><label><input type="checkbox" id="auto-postComments"> Auto comment</label><input type="number" id="perday-postComments" min="1" max="200" aria-label="Comments per day"><span class="muted">comments a day at most · <span id="today-postComments"></span> today</span></div>
+          <div class="auto-row"><label for="perday-likes">Likes</label><input type="number" id="perday-likes" min="0" max="200"><span class="muted">likes a day at most · <span id="today-likes"></span> today</span></div>
+          <p class="muted">A post is one carousel of 5–10 pictures. Posts are liked while looking for ones to comment on.</p>
+          <p id="auto-status" class="muted" role="status">Changes save by themselves.</p>
+        </div>
+        <div class="card" style="margin-top: 16px">
           <h3>Schedule</h3>
           <p class="muted">Cron, server time: minute hour day month weekday. <code>0 10,19 * * *</code> is 10:00 and 19:00; <code>30 21 * * 1-5</code> is weekdays at 21:30. Empty is off.</p>
           <div class="cron-row"><label for="cron-content">Find posts</label><input type="text" id="cron-content" class="cron" placeholder="off" spellcheck="false"><span class="muted" data-next="content"></span></div>
           <div class="cron-row"><label for="cron-comments">Draft comments</label><input type="text" id="cron-comments" class="cron" placeholder="off" spellcheck="false"><span class="muted" data-next="comments"></span></div>
           <div class="cron-row"><label for="cron-follows">Find accounts</label><input type="text" id="cron-follows" class="cron" placeholder="off" spellcheck="false"><span class="muted" data-next="follows"></span></div>
-          <div class="cron-row"><label for="cron-likes">Like posts</label><input type="text" id="cron-likes" class="cron" placeholder="off" spellcheck="false"><span class="muted" data-next="likes"></span></div>
           <div class="cron-row"><label for="cron-post">Post carousel</label><input type="text" id="cron-post" class="cron" placeholder="off" spellcheck="false"><span class="muted" data-next="post"></span></div>
           <div class="cron-row"><label for="cron-postComments">Post comments</label><input type="text" id="cron-postComments" class="cron" placeholder="off" spellcheck="false"><span class="muted" data-next="postComments"></span></div>
           <div class="row"><button id="save-schedule">Save schedule</button><span id="schedule-status" class="muted" role="status"></span></div>
@@ -280,12 +306,17 @@
           </div>
           <div class="row"><button id="save-models">Save models</button><span id="models-status" class="muted" role="status"></span></div>
         </div>
+        </div>
       </div>
     </section>
     <section class="panel" id="panel-live" role="tabpanel" hidden>
       <div id="live-head"><span id="live-where" class="muted"></span><div class="zoom-controls" title="Zoom view (Ctrl+scroll on picture)"><button id="zoom-out" aria-label="Zoom out">−</button><span id="zoom-label">Fit</span><button id="zoom-in" aria-label="Zoom in">+</button><button id="zoom-fit" title="Fit to panel">Fit</button></div><label class="manual-toggle" title="Pause scheduled runs and queued jobs while you operate the browser"><input type="checkbox" id="live-manual"> Pause automation</label><span class="muted">Click and type on the picture to use the browser.</span></div>
+      <div id="needs-bar" class="row" hidden><span id="needs-reason"></span><button id="needs-done" class="primary">It's sorted</button><span id="needs-status" class="muted" role="status"></span></div>
       <div id="browser-panel">
-        <img id="screen" tabindex="0" alt="Live account browser">
+        <div id="screen-wrap">
+          <img id="screen" tabindex="0" alt="Live account browser">
+          <div id="live-cursor" aria-hidden="true"></div>
+        </div>
         <div id="empty"><p id="empty-text"></p></div>
       </div>
     </section>
@@ -293,21 +324,22 @@
 <script>
   const $ = (id) => document.getElementById(id);
   const img = $("screen"), info = $("info"), messageEl = $("review-message"), personaEl = $("persona"), hashtagsEl = $("hashtags"), notesEl = $("notes");
-  const TASKS = ["content", "comments", "follows", "likes", "post", "postComments"];
+  const TASKS = ["content", "comments", "follows", "post", "postComments"];
   const cronEl = Object.fromEntries(TASKS.map((t) => [t, $("cron-" + t)]));
+  const LIMITED = ["content", "comments", "follows"], AUTO = ["post", "postComments"];
   const MODEL_ROLES = ["edit", "goal", "notes"];
   const MODEL_SLOTS = ["primary", "secondary", "tertiary"];
   const modelEl = Object.fromEntries(MODEL_ROLES.map((r) => [r, Object.fromEntries(MODEL_SLOTS.map((s) => [s, {
     harness: $(`model-${r}-${s}-harness`), model: $(`model-${r}-${s}-model`),
   }]))]));
   const ORIGIN = { similar: "similar account", feed: "home feed", reply: "reply on own post" };
-  const STATUS = { IDLE: "idle", NEEDS_HUMAN: "needs you: security check", STOPPED: "not running", STARTING: "starting…", BUSY: "working", ERROR: "error" };
+  const STATUS = { IDLE: "idle", NEEDS_HUMAN: "needs you", STOPPED: "not running", STARTING: "starting…", BUSY: "working", ERROR: "error" };
 
   // Which account: /monitor/<name>, or #<name>, or the first that needs you.
   let current = decodeURIComponent(location.hash.slice(1)) || (location.pathname.split("/")[2] || "");
   let accounts = [], agentMessage = { text: "", error: false }, agentMessageTimer;
   const starting = new Set();
-  let loadedAccount = null, reviewData = null, reviewRequest = 0, reviewFlight = null, dirtyPersona = false, dirtyHashtags = false, dirtyNotes = false, dirtySchedule = false, dirtyModels = false, showDone = false;
+  let loadedAccount = null, reviewData = null, reviewRequest = 0, reviewFlight = null, dirtyPersona = false, dirtyHashtags = false, dirtyNotes = false, dirtySchedule = false, dirtyModels = false, dirtyLimits = false, savingAuto = 0, showDone = false;
   const drafts = new Map(), variantPref = new Map();
 
   const text = (tag, value, cls) => { const el = document.createElement(tag); el.textContent = value; if (cls) el.className = cls; return el; };
@@ -382,7 +414,6 @@
     document.querySelectorAll("#runs button").forEach((b) => {
       const inQueue = queued("run:" + b.dataset.run); b.disabled = inQueue; b.title = inQueue ? "Already in the queue" : b.dataset.title || "";
     });
-    if (reviewData) document.querySelector('[data-run="likes"]').textContent = `Like posts · ${reviewData.likesToday}/${reviewData.likesPerDay}`;
     if (reviewData?.run?.message) messageEl.textContent = reviewData.run.message;
   }
   document.querySelectorAll("#runs button").forEach((b) => { b.dataset.title = b.title; });
@@ -425,6 +456,9 @@
       if (!dirtyHashtags) hashtagsEl.value = data.hashtags || "";
       if (!dirtyNotes) { notesEl.value = data.notes.text; showNotes(data.notes); }
       if (!dirtySchedule) for (const t of TASKS) cronEl[t].value = data.schedule[t];
+      if (!dirtyLimits) for (const t of LIMITED) $("limit-" + t).value = data.limits[t];
+      showAuto(data.auto);
+      $("today-post").textContent = data.postsToday; $("today-postComments").textContent = data.commentsToday; $("today-likes").textContent = data.likesToday;
       if (!dirtyModels && data.models) {
         for (const r of MODEL_ROLES) {
           for (const s of MODEL_SLOTS) {
@@ -445,9 +479,12 @@
   }
   function showAccount() {
     if (loadedAccount === current) return;
-    loadedAccount = current; dirtyPersona = false; dirtyHashtags = false; dirtyNotes = false; dirtySchedule = false; dirtyModels = false; reviewData = null; reviewRequest++; say(""); messageEl.textContent = ""; personaEl.value = ""; hashtagsEl.value = ""; notesEl.value = "";
+    loadedAccount = current; dirtyPersona = false; dirtyHashtags = false; dirtyNotes = false; dirtySchedule = false; dirtyModels = false; dirtyLimits = false; reviewData = null; reviewRequest++; say(""); messageEl.textContent = ""; personaEl.value = ""; hashtagsEl.value = ""; notesEl.value = "";
     for (const t of TASKS) cronEl[t].value = "";
-    $("persona-status").textContent = ""; $("hashtags-status").textContent = ""; $("notes-status").textContent = ""; $("schedule-status").textContent = ""; $("models-status").textContent = "";
+    $("persona-status").textContent = ""; $("hashtags-status").textContent = ""; $("notes-status").textContent = ""; $("schedule-status").textContent = ""; $("models-status").textContent = ""; $("limits-status").textContent = ""; $("auto-status").textContent = "Changes save by themselves."; $("needs-status").textContent = "";
+    for (const t of LIMITED) $("limit-" + t).value = "";
+    for (const t of AUTO) { $("auto-" + t).checked = false; $("perday-" + t).value = ""; $("today-" + t).textContent = "–"; }
+    $("perday-likes").value = ""; $("today-likes").textContent = "–";
     for (const id of ["threads", "comments", "suggestion-list", "queue", "count-posts", "count-comments", "count-follows"]) $(id).replaceChildren();
     delete $("queue").dataset.signature;
     reviewFlight = null;
@@ -601,8 +638,8 @@
       if (!items.length) el.append(text("p", emptyText, "empty-note"));
     };
     const approvedItems = reviewData.threads.filter((t) => t.status === "approved").length, approvedComments = reviewData.comments.filter((c) => c.status === "approved").length;
-    $("posts-note").textContent = `${approvedItems} approved. Post carousel posts 5–10 approved at a time, oldest first${approvedItems < 5 ? `; it needs ${5 - approvedItems} more` : ""}.`;
-    $("comments-note").textContent = `${approvedComments} approved. Post comments posts up to 5 at a time, oldest first.`;
+    $("posts-note").textContent = reviewData.auto.post.on ? "Auto post is on: these go out without your approval, modified version first choice. Reject what shouldn't." : `${approvedItems} approved. Post carousel posts 5–10 approved at a time, oldest first${approvedItems < 5 ? `; it needs ${5 - approvedItems} more` : ""}.`;
+    $("comments-note").textContent = reviewData.auto.postComments.on ? "Auto comment is on: these go out without your approval. Reject what shouldn't." : `${approvedComments} approved. Post comments posts up to 5 at a time, oldest first.`;
     fill("threads", reviewData.threads.filter((t) => showDone || open(t)), threadCard, "Nothing to review. Find posts looks for memes to repost.");
     fill("comments", reviewData.comments.filter((c) => showDone || open(c)), commentCard, "No comment drafts. Draft comments writes some for you to approve.");
     fill("suggestion-list", reviewData.suggestions.filter((s) => showDone || s.status === "pending"), (s) => {
@@ -740,6 +777,35 @@
       if (name === current) { dirtySchedule = false; for (const t of TASKS) cronEl[t].value = saved.schedule[t]; showNext(saved.nextRuns); $("schedule-status").textContent = "Saved"; }
     } catch (e) { $("schedule-status").textContent = e.message; }
   };
+  for (const t of LIMITED) $("limit-" + t).oninput = () => { dirtyLimits = true; $("limits-status").textContent = "Unsaved"; };
+  $("save-limits").onclick = async () => {
+    const name = current;
+    try {
+      await api(reviewBase(name) + "/limits", "PUT", { limits: Object.fromEntries(LIMITED.map((t) => [t, $("limit-" + t).valueAsNumber])) });
+      if (name === current) { dirtyLimits = false; $("limits-status").textContent = "Saved"; }
+    } catch (e) { if (name === current) $("limits-status").textContent = e.message; }
+  };
+  // Auto-publish saves on every change, one save at a time. If one fails, the box goes back to what is saved.
+  function showAuto(auto) {
+    if (savingAuto) return;
+    for (const t of AUTO) $("auto-" + t).checked = auto[t].on;
+    for (const [id, value] of [...AUTO.map((t) => ["perday-" + t, auto[t].perDay]), ["perday-likes", auto.likesPerDay]])
+      if ($(id) !== document.activeElement) $(id).value = value; // not while it's being typed in
+  }
+  let autoSaves = Promise.resolve();
+  function saveAuto() {
+    const name = current;
+    const auto = { ...Object.fromEntries(AUTO.map((t) => [t, { on: $("auto-" + t).checked, perDay: $("perday-" + t).valueAsNumber }])), likesPerDay: $("perday-likes").valueAsNumber };
+    savingAuto++; $("auto-status").textContent = "Saving…";
+    autoSaves = autoSaves.then(async () => {
+      let result = "Saved";
+      try { await api(reviewBase(name) + "/auto", "PUT", { auto }); } catch (e) { result = "Not saved: " + e.message; }
+      if (--savingAuto) return; // a later change is on its way
+      if (name === current) $("auto-status").textContent = result;
+      await loadReview(true);
+    });
+  }
+  for (const id of [...AUTO.flatMap((t) => ["auto-" + t, "perday-" + t]), "perday-likes"]) $(id).onchange = saveAuto;
   for (const r of MODEL_ROLES) {
     for (const slot of MODEL_SLOTS) {
       modelEl[r][slot].harness.onchange = () => { dirtyModels = true; $("models-status").textContent = "Unsaved"; };
@@ -814,8 +880,17 @@
     info.replaceChildren(name, " · ", status);
     $("live-where").textContent = (live ? "● live · " : "") + where; $("live-where").title = where;
     $("live-manual").checked = !!a.manual;
+    $("needs-bar").hidden = a.status !== "NEEDS_HUMAN"; $("needs-reason").textContent = a.needs || "Something needs a person.";
     $("live-tab").className = a.status; $("live-dot").hidden = a.status !== "NEEDS_HUMAN";
   }
+  $("needs-done").onclick = async () => {
+    const name = current; $("needs-done").disabled = true; $("needs-status").textContent = "Checking…";
+    let result = "";
+    try { await api("/agents/resolve", "POST", { username: name }); } catch (e) { result = e.message; }
+    $("needs-done").disabled = false;
+    if (name === current) $("needs-status").textContent = result;
+    await refresh();
+  };
   $("live-manual").onchange = async (e) => {
     const a = agentOf(); if (!a) return;
     const manual = e.target.checked;
@@ -835,13 +910,15 @@
   function connect() {
     if (ws) { ws.onclose = null; ws.close(); ws = null; }
     live = false; pageW = pageH = 0; img.removeAttribute("src");
+    const cursorEl = $("live-cursor");
+    cursorEl.style.display = "none";
     const a = agentOf();
     if (document.hidden || panel !== "live" || !a || a.status === "STOPPED") {
-      img.style.display = "none"; $("empty").style.display = "block";
+      $("screen-wrap").style.display = "none"; $("empty").style.display = "block";
       $("empty-text").textContent = a ? `${a.username} isn't running. Start it from the top bar.` : "Pick an account.";
       showInfo(); return;
     }
-    img.style.display = "block"; $("empty").style.display = "none";
+    $("screen-wrap").style.display = "inline-block"; $("empty").style.display = "none";
     let fitted = false;
     const sock = new WebSocket(`${proto}://${location.host}/monitor/${encodeURIComponent(current)}`);
     ws = sock;
@@ -852,6 +929,14 @@
       pageW = f.width; pageH = f.height;
       img.style.aspectRatio = `${pageW} / ${pageH}`;
       img.src = `data:${f.mime || "image/png"};base64,` + f.data;
+      if (f.cursor && pageW && pageH) {
+        cursorEl.style.display = "block";
+        cursorEl.style.left = `${(f.cursor.x / pageW) * 100}%`;
+        cursorEl.style.top = `${(f.cursor.y / pageH) * 100}%`;
+        cursorEl.classList.toggle("down", !!f.cursor.down);
+      } else {
+        cursorEl.style.display = "none";
+      }
     };
     sock.onclose = () => { if (ws === sock) { live = false; showInfo(); setTimeout(() => ws === sock && connect(), 3000); } };
   }
