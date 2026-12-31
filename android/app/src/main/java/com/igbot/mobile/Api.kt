@@ -2,38 +2,55 @@ package com.igbot.mobile
 
 import android.content.Context
 import com.pcremote.core.PcRemote
-import com.pcremote.core.Server
-import okhttp3.Response
+import com.pcremote.core.Tunnel
+import okhttp3.ConnectionPool
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.ResponseBody
 import org.json.JSONArray
 import org.json.JSONObject
+import java.net.Proxy
 import java.net.URI
 import java.net.URLEncoder
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 
-class Api(context: Context, private val base: String) {
-    private val remote = PcRemote.forService(context, "igbot")
+/** Where the igbot server listens on the desktop, reached through the PC Remote app. */
+private const val PORT = 5000
 
-    fun wifi() = remote.wifi()
-    fun monitorUri(name: String) = remote.socketUri("/monitor/${segment(name)}")
-    fun monitor() = remote.openChannel(base)
-    fun authHeaders() = remote.authHeaders()
+class Api(context: Context) {
+    private val remote = PcRemote.forPort(context, PORT).session
 
-    private fun request(path: String, method: String = "GET", body: JSONObject? = null, timeout: Int): Response {
-        val response = remote.request(base, path, method, body, timeout)
-        if (!response.isSuccessful) response.use {
-            val message = runCatching { JSONObject(it.body!!.string()).optString("message") }.getOrNull()
-            error(message?.takeIf(String::isNotBlank) ?: "igbot returned ${it.code}.")
+    fun monitorUri(name: String) = URI("ws://127.0.0.1:$PORT/monitor/${segment(name)}")
+    fun monitor(): Tunnel = remote.openTunnel()
+
+    /** It never asks to pair with the desktop. */
+    private fun <T> request(path: String, method: String = "GET", body: JSONObject? = null, timeout: Int, read: (ResponseBody) -> T): T =
+        remote.withTunnel(onStatus = null) { sockets ->
+            http.newBuilder()
+                .socketFactory(sockets)
+                .readTimeout(timeout.toLong(), TimeUnit.MILLISECONDS)
+                .build()
+                .newCall(Request.Builder().url("http://127.0.0.1:$PORT$path")
+                    .method(method, body?.toString()?.toRequestBody("application/json".toMediaType())).build())
+                .execute().use {
+                    if (!it.isSuccessful) {
+                        val message = runCatching { JSONObject(it.body!!.string()).optString("message") }.getOrNull()
+                        error(message?.takeIf(String::isNotBlank) ?: "igbot returned ${it.code}.")
+                    }
+                    read(it.body!!)
+                }
         }
-        return response
-    }
 
     fun json(path: String, method: String = "GET", body: JSONObject? = null, timeout: Int = 10000): JSONObject =
-        request(path, method, body, timeout).use { JSONObject(it.body!!.string()) }
+        request(path, method, body, timeout) { JSONObject(it.string()) }
 
     private fun jsonArray(path: String): JSONArray =
-        request(path, timeout = 10000).use { JSONArray(it.body!!.string()) }
+        request(path, timeout = 10000) { JSONArray(it.string()) }
 
-    /** Builds the inbox summary from /accounts + /review/<username> in parallel through pc-remote. */
+    /** Builds the inbox summary from /accounts + /review/<username> in parallel. */
     fun inbox(): JSONObject {
         val accounts = jsonArray("/accounts")
         val usernames = (0 until accounts.length())
@@ -102,33 +119,32 @@ class Api(context: Context, private val base: String) {
     }
 
     fun postText(path: String, body: JSONObject, timeout: Int = 60000): String {
-        val raw = request(path, "POST", body, timeout).use { it.body!!.string().trim() }
+        val raw = request(path, "POST", body, timeout) { it.string().trim() }
         return runCatching { JSONObject(raw).optString("message").takeIf(String::isNotBlank) }.getOrNull()
             ?: raw.removeSurrounding("\"").ifBlank { "OK" }
     }
 
-    fun image(path: String): ByteArray = request(path, timeout = 15000).use {
-        it.body!!.byteStream().readBytesLimited(12 * 1024 * 1024)
+    fun image(path: String): ByteArray = request(path, timeout = 15000) {
+        it.byteStream().readBytesLimited(12 * 1024 * 1024)
     }
 
     fun downloadToFile(path: String, dest: java.io.File) {
-        request(path, timeout = 30000).use { response ->
-            dest.outputStream().use { output -> response.body!!.byteStream().copyTo(output, 16 * 1024) }
+        request(path, timeout = 30000) { body ->
+            dest.outputStream().use { output -> body.byteStream().copyTo(output, 16 * 1024) }
         }
     }
 
     companion object {
-        fun connect(context: Context, saved: String, approve: ((String) -> Unit)? = null): Server =
-            PcRemote.forService(context, "igbot").connect(saved, approve)
+        private val http = OkHttpClient.Builder()
+            .proxy(Proxy.NO_PROXY)
+            .connectionPool(ConnectionPool(0, 1, TimeUnit.SECONDS))
+            .followRedirects(false)
+            .retryOnConnectionFailure(false)
+            .build()
 
-        fun normalize(value: String): String {
-            val input = value.trim().trimEnd('/')
-            val uri = URI(if (input.contains("://")) input else "https://$input")
-            require(uri.scheme == "https" && !uri.host.isNullOrBlank() && uri.userInfo == null &&
-                uri.rawQuery == null && uri.rawFragment == null && uri.path.isNullOrEmpty() &&
-                (uri.port == -1 || uri.port == 8770)) { "Enter your PC Remote address, e.g. https://192.168.1.20:8770" }
-            return uri.toString()
-        }
+        /** Finds the desktop, pairing with it first if needed, and returns its name. */
+        fun connect(context: Context, onStatus: (String) -> Unit): String =
+            PcRemote.forPort(context, PORT).session.connect(onStatus)
 
         fun segment(value: String): String = URLEncoder.encode(value, "UTF-8").replace("+", "%20")
     }

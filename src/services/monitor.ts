@@ -2,6 +2,7 @@ import http from "http";
 import { Page } from "playwright";
 import { WebSocket, WebSocketServer } from "ws";
 import { IAgent } from "../types/logic";
+import { fromOwnPages } from "./ownPages";
 
 // Live view of an account's browser at /monitor: streams screenshots of the page
 // and replays the viewer's clicks, scrolls and keys, so a person can watch the
@@ -11,7 +12,7 @@ export const startMonitorServer = (
     server: http.Server,
     agents: Record<string, IAgent>
 ) => {
-    const wss = new WebSocketServer({ server });
+    const wss = new WebSocketServer({ server, verifyClient: ({ req }: { req: http.IncomingMessage }) => fromOwnPages(req) });
     wss.on("connection", (ws, req) => {
         const { pathname } = new URL(req.url || "", "http://localhost");
         const username = decodeURIComponent(pathname.split("/").pop() || "");

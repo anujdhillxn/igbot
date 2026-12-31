@@ -7,12 +7,17 @@ import accountsRouter from "./routes/account";
 import agentsRouter from "./routes/agent";
 import reviewRouter from "./routes/review";
 import { startMonitorServer } from "./services/monitor";
+import { fromOwnPages } from "./services/ownPages";
 import { startSchedule } from "./services/schedule";
 import { startQueue } from "./services/review/queue";
 import { startNotes } from "./services/review/notes";
 import { startAllAgents, stopAgent } from "./services/agent";
 
 const app = express();
+app.use((req, res, next) => {
+    if (fromOwnPages(req)) next();
+    else res.status(403).json({ message: "Refused: the request came from another website." });
+});
 app.use(express.json());
 app.locals.agents = {};
 

@@ -26,7 +26,7 @@ class MonitorSocket(
     private val onMessage: (String) -> Unit,
     private val onClosed: (code: Int, reason: String) -> Unit,
     private val onError: (Throwable) -> Unit,
-    private val headers: Map<String, String> = emptyMap(),
+    private val onFinished: () -> Unit = {},
 ) {
     private val closed = AtomicBoolean(false)
     private val random = SecureRandom()
@@ -87,10 +87,8 @@ class MonitorSocket(
             val keyBytes = ByteArray(16).also { random.nextBytes(it) }
             val key = Base64.getEncoder().encodeToString(keyBytes)
             val hostHeader = if ((tls && port == 443) || (!tls && port == 80)) host else "$host:$port"
-            val extraHeaders = headers.entries.joinToString("") { (k, v) -> "$k: $v\r\n" }
             val req = "GET $path HTTP/1.1\r\n" +
                 "Host: $hostHeader\r\n" +
-                extraHeaders +
                 "Upgrade: websocket\r\n" +
                 "Connection: Upgrade\r\n" +
                 "Sec-WebSocket-Key: $key\r\n" +
@@ -163,6 +161,7 @@ class MonitorSocket(
         } finally {
             runCatching { socket?.close() }
             writer.shutdown()
+            onFinished()
         }
     }
 

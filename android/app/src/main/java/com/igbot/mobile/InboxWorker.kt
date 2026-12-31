@@ -19,9 +19,7 @@ class InboxWorker(context: Context, params: WorkerParameters) : Worker(context, 
         val server = settings.server
         if (server.isBlank()) return Result.success()
         return try {
-            // Re-discover after DHCP changes, but never open an approval dialog from a worker.
-            val current = Api.connect(applicationContext, server)
-            val data = Api(applicationContext, current.url).inbox()
+            val data = Api(applicationContext).inbox()
             check(data.optString("service") == "igbot" && data.optInt("apiVersion") == 1) { "Incompatible server" }
             synchronized(lock) {
                 if (isStopped || settings.server != server) return Result.success()

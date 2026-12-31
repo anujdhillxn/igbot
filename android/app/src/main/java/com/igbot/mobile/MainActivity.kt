@@ -1,6 +1,5 @@
 package com.igbot.mobile
 
-import com.pcremote.core.Server
 
 import android.Manifest
 import android.app.Activity
@@ -42,8 +41,10 @@ import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.ListAdapter
 import androidx.recyclerview.widget.RecyclerView
 import androidx.swiperefreshlayout.widget.SwipeRefreshLayout
+import com.pcremote.core.Tunnel
 import org.json.JSONArray
 import org.json.JSONObject
+import java.net.InetSocketAddress
 import java.util.concurrent.Executors
 import java.util.concurrent.Future
 
@@ -369,7 +370,7 @@ class MainActivity : Activity() {
             addView(connectionTitle)
             addView(connectionSpinner)
             addView(connectionMessage)
-            addView(styledButton("Server settings", ghostBg, ghostBorder, ghostText) { if (!busy) settingsDialog() },
+            addView(styledButton("Settings", ghostBg, ghostBorder, ghostText) { if (!busy) settingsDialog() },
                 LinearLayout.LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply { topMargin = dp(6) })
         }
 
@@ -523,7 +524,7 @@ class MainActivity : Activity() {
         }
     }
 
-    private data class Loaded(val server: Server, val account: String?, val data: JSONObject)
+    private data class Loaded(val server: String, val account: String?, val data: JSONObject)
 
     private fun refresh() {
         if (busy) return
@@ -538,7 +539,7 @@ class MainActivity : Activity() {
             swipe.isRefreshing = true
         }
         request("Refreshing…", {
-            val server = Api.connect(this, saved) { message ->
+            val server = Api.connect(this) { message ->
                 runOnUiThread {
                     if (!isDestroyed) {
                         if (data == null) connectionMessage.text = message
@@ -546,20 +547,20 @@ class MainActivity : Activity() {
                     }
                 }
             }
-            val selected = if (saved.isNotBlank() && saved != server.url) null else name
-            val result = if (selected == null) Api(this, server.url).inbox() else Api(this, server.url).json("/review/${Api.segment(selected)}")
+            val selected = if (saved.isNotBlank() && saved != server) null else name
+            val result = if (selected == null) Api(this).inbox() else Api(this).json("/review/${Api.segment(selected)}")
             Loaded(server, selected, result)
         }, onFailure = {
             connectionSpinner.visibility = View.GONE
             val message = "${it.message ?: "Couldn't connect to igbot."}\n\nSwipe down to retry"
             if (data == null) connectionMessage.text = message else showBanner(message, BannerKind.ERROR)
         }) { loaded ->
-            if (saved != loaded.server.url) {
-                synchronized(InboxWorker.lock) { settings.save(loaded.server.url, settings.threshold, settings.enabled) }
+            if (saved != loaded.server) {
+                synchronized(InboxWorker.lock) { settings.save(loaded.server, settings.threshold, settings.enabled) }
                 cache.evictAll()
                 adapter.submitList(emptyList())
             }
-            lastServerName = loaded.server.name
+            lastServerName = loaded.server
             account = loaded.account
             val selected = loaded.account
             val result = loaded.data
@@ -689,14 +690,13 @@ class MainActivity : Activity() {
     private fun startAccountsBatch(usernames: List<String>) {
         val toStart = usernames.filter { it !in startingAccounts }
         if (toStart.isEmpty()) return
-        val base = settings.server
         startingAccounts.addAll(toStart)
         if (account == null) data?.let { renderInbox(it) }
         val remaining = java.util.concurrent.atomic.AtomicInteger(toStart.size)
         val failures = java.util.Collections.synchronizedList(mutableListOf<String>())
         for (u in toStart) {
             agentOps.execute {
-                val res = runCatching { Api(this, base).postText("/agents/start", JSONObject().put("username", u), timeout = 90000) }
+                val res = runCatching { Api(this).postText("/agents/start", JSONObject().put("username", u), timeout = 90000) }
                 res.onFailure { failures.add("@$u: ${it.message ?: "failed"}") }
                 runOnUiThread {
                     startingAccounts.remove(u)
@@ -715,11 +715,10 @@ class MainActivity : Activity() {
 
     private fun stopAccountsBatch(usernames: List<String>) {
         if (usernames.isEmpty()) return
-        val base = settings.server
         showBanner("Stopping ${usernames.size} account${if (usernames.size == 1) "" else "s"}…", BannerKind.INFO)
         agentOps.execute {
             for (u in usernames) {
-                runCatching { Api(this, base).postText("/agents/stop", JSONObject().put("username", u), timeout = 20000) }
+                runCatching { Api(this).postText("/agents/stop", JSONObject().put("username", u), timeout = 20000) }
             }
             runOnUiThread {
                 if (isDestroyed) return@runOnUiThread
@@ -734,13 +733,12 @@ class MainActivity : Activity() {
             .setTitle("Run on ${running.size} running account${if (running.size == 1) "" else "s"}")
             .setItems(labels) { _, which ->
                 val (task, taskLabel) = ReviewTabs.SCHEDULE_TASKS[which]
-                val base = settings.server
                 showBanner("Queuing $taskLabel on ${running.size} account${if (running.size == 1) "" else "s"}…", BannerKind.INFO)
                 agentOps.execute {
                     var ok = 0
                     val skipped = mutableListOf<String>()
                     for (u in running) {
-                        val res = runCatching { Api(this, base).json("/review/${Api.segment(u)}/run/${Api.segment(task)}", "POST", JSONObject()) }
+                        val res = runCatching { Api(this).json("/review/${Api.segment(u)}/run/${Api.segment(task)}", "POST", JSONObject()) }
                         if (res.isSuccess) ok++ else skipped.add("@$u (${res.exceptionOrNull()?.message ?: "skipped"})")
                     }
                     runOnUiThread {
@@ -954,7 +952,7 @@ class MainActivity : Activity() {
 
     private fun cancelQueuedJob(jobId: String) {
         val name = account ?: return
-        val api = Api(this, settings.server)
+        val api = Api(this)
         request("Removing from queue…", {
             api.json("/review/${Api.segment(name)}/queue/${Api.segment(jobId)}", "DELETE")
             api.json("/review/${Api.segment(name)}")
@@ -966,7 +964,7 @@ class MainActivity : Activity() {
 
     private fun triggerRun(task: String) {
         val name = account ?: return
-        val api = Api(this, settings.server)
+        val api = Api(this)
         request("Queuing task…", {
             api.json("/review/${Api.segment(name)}/run/${Api.segment(task)}", "POST", JSONObject())
             api.json("/review/${Api.segment(name)}")
@@ -1175,7 +1173,7 @@ class MainActivity : Activity() {
             val textVal = personaInput.text.toString()
             agentOps.execute {
                 val res = runCatching {
-                    val api = Api(this, settings.server)
+                    val api = Api(this)
                     api.json("/review/${Api.segment(name)}/persona", "PUT", JSONObject().put("text", textVal))
                     api.json("/review/${Api.segment(name)}")
                 }
@@ -1237,7 +1235,7 @@ class MainActivity : Activity() {
                     notesMeta.text = "Claude is updating the notes…"; notesMeta.setTextColor(accent)
                     agentOps.execute {
                         val res = runCatching {
-                            val api = Api(this, settings.server)
+                            val api = Api(this)
                             api.json("/review/${Api.segment(name)}/notes/refresh", "POST", JSONObject())
                             api.json("/review/${Api.segment(name)}")
                         }
@@ -1269,7 +1267,7 @@ class MainActivity : Activity() {
                 val textVal = notesInput.text.toString()
                 agentOps.execute {
                     val res = runCatching {
-                        val api = Api(this, settings.server)
+                        val api = Api(this)
                         api.json("/review/${Api.segment(name)}/notes", "PUT", JSONObject().put("text", textVal))
                         api.json("/review/${Api.segment(name)}")
                     }
@@ -1340,7 +1338,7 @@ class MainActivity : Activity() {
                 cronInputs.forEach { (k, v) -> payload.put(k, v.text.toString().trim()) }
                 agentOps.execute {
                     val res = runCatching {
-                        val api = Api(this, settings.server)
+                        val api = Api(this)
                         val saved = api.json("/review/${Api.segment(name)}/schedule", "PUT", JSONObject().put("schedule", payload))
                         val fresh = api.json("/review/${Api.segment(name)}")
                         saved to fresh
@@ -1377,7 +1375,7 @@ class MainActivity : Activity() {
             limitsStatus.text = "Saving…"; limitsStatus.setTextColor(accent)
             agentOps.execute {
                 val res = runCatching {
-                    val api = Api(this, settings.server)
+                    val api = Api(this)
                     api.json("/review/${Api.segment(name)}/$path", "PUT", body)
                     api.json("/review/${Api.segment(name)}")
                 }
@@ -1515,7 +1513,7 @@ class MainActivity : Activity() {
         }
         val token = generation
         io.execute {
-            val fresh = runCatching { Api(this, base).json("/review/${Api.segment(name)}") }.getOrNull()
+            val fresh = runCatching { Api(this).json("/review/${Api.segment(name)}") }.getOrNull()
             runOnUiThread {
                 if (isDestroyed || account != name || token != generation) return@runOnUiThread
                 if (fresh != null) {
@@ -1532,7 +1530,7 @@ class MainActivity : Activity() {
         val name = account ?: return
         val variantKey = "${settings.server}/$name/${card.kind}/${card.id}"
         variants[variantKey] = "modified"
-        val api = Api(this, settings.server)
+        val api = Api(this)
         request("Asking Claude to edit…", {
             api.json(
                 "/review/${Api.segment(name)}/threads/${Api.segment(card.id)}/edit",
@@ -1594,7 +1592,7 @@ class MainActivity : Activity() {
 
     private fun mutate(card: Card, suffix: String, body: JSONObject = JSONObject(), method: String = "POST") {
         val name = account ?: return
-        val api = Api(this, settings.server)
+        val api = Api(this)
         request("Saving…", {
             api.json("/review/${Api.segment(name)}/${card.kind}/${Api.segment(card.id)}$suffix", method, body)
             api.json("/review/${Api.segment(name)}")
@@ -1609,19 +1607,6 @@ class MainActivity : Activity() {
             setBackgroundColor(surfaceColor)
             setPadding(dp(20), dp(16), dp(20), dp(8))
         }
-        box.addView(label("Wi-Fi connection", 16f, textPrimary, bold = true))
-        box.addView(label("Swipe down to find PC Remote. Compare the code on both devices before approving on your PC.", 13f, textSecondary))
-        val url = styledInput(
-            initial = settings.server,
-            placeholder = "https://192.168.1.20:8770",
-            description = "Server address",
-            singleLine = true,
-            type = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI,
-        )
-        box.addView(url, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(8) })
-        val hint = label("Leave blank to auto-find igbot on this Wi-Fi (port 5000).", 12f, textMuted)
-        box.addView(hint, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { topMargin = dp(4); bottomMargin = dp(14) })
-
         box.addView(label("Queue reminders", 16f, textPrimary, bold = true))
         box.addView(label("Notify when waiting items reach this count", 13f, textSecondary))
         val threshold = styledInput(
@@ -1666,25 +1651,14 @@ class MainActivity : Activity() {
             dialog.getButton(AlertDialog.BUTTON_POSITIVE).setTextColor(accent)
             dialog.getButton(AlertDialog.BUTTON_NEGATIVE).setTextColor(textSecondary)
             dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
-                val base = runCatching { url.text.toString().trim().let { if (it.isBlank()) "" else Api.normalize(it) } }
-                    .getOrElse { hint.text = it.message; hint.setTextColor(rejectText); return@setOnClickListener }
                 val count = threshold.text.toString().toIntOrNull()
                 if (count == null || count !in 1..10000) {
                     threshold.error = "Choose 1–10000"
                     return@setOnClickListener
                 }
-                val changedServer = base != settings.server
-                synchronized(InboxWorker.lock) { settings.save(base, count, enabled.isChecked) }
+                synchronized(InboxWorker.lock) { settings.save(settings.server, count, enabled.isChecked) }
                 InboxWorker.schedule(this)
                 dialog.dismiss()
-                if (changedServer) {
-                    disconnectLive()
-                    account = null
-                    activeTab = null
-                    data = null
-                    cache.evictAll()
-                    adapter.submitList(emptyList())
-                }
                 refresh()
             }
         }
@@ -2153,9 +2127,8 @@ class MainActivity : Activity() {
 
     /** Tells igbot the person dealt with what the account was waiting for; it checks, then carries on. */
     private fun resolveAccount(username: String) {
-        val base = settings.server
         agentOps.execute {
-            val res = runCatching { Api(this, base).json("/agents/resolve", "POST", JSONObject().put("username", username), timeout = 30000) }
+            val res = runCatching { Api(this).json("/agents/resolve", "POST", JSONObject().put("username", username), timeout = 30000) }
             runOnUiThread {
                 if (isDestroyed) return@runOnUiThread
                 res.onSuccess { if (!busy && account == null) refresh() }
@@ -2781,7 +2754,7 @@ class MainActivity : Activity() {
         spinner.visibility = View.VISIBLE
         imageJobs[view] = images.submit {
             val bitmap = runCatching {
-                val bytes = Api(this, base).image(path)
+                val bytes = Api(this).image(path)
                 val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
                 BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
                 var sample = 1
@@ -2806,11 +2779,6 @@ class MainActivity : Activity() {
     }
 
     private fun playVideo(path: String) {
-        val base = settings.server
-        if (runCatching { Api(this, base).wifi() }.isFailure) {
-            showBanner("Connect to Wi-Fi to play this video.", BannerKind.WARN)
-            return
-        }
         val container = FrameLayout(this).apply {
             setBackgroundColor(Color.BLACK)
         }
@@ -2845,7 +2813,7 @@ class MainActivity : Activity() {
             true
         }
         Thread {
-            val err = runCatching { Api(this, base).downloadToFile(path, tmpFile) }.exceptionOrNull()
+            val err = runCatching { Api(this).downloadToFile(path, tmpFile) }.exceptionOrNull()
             runOnUiThread {
                 if (dismissed || isDestroyed) {
                     tmpFile.delete()
@@ -3240,15 +3208,14 @@ class MainActivity : Activity() {
         setLiveIndicator(accent, "Connecting to @$name…")
         showLiveOverlay("Connecting to @$name's browser…", loading = true)
 
-        val api = Api(this, base)
-        val headers = runCatching { api.authHeaders() }.getOrElse {
-            showLiveOverlay("Reconnect to PC Remote first.", loading = false)
-            return
-        }
+        val api = Api(this)
+        var tunnel: Tunnel? = null
         val socket = MonitorSocket(
             uri = api.monitorUri(name),
-            openSocket = { _, _, _ -> api.monitor() },
-            headers = headers,
+            openSocket = { host, port, _ ->
+                api.monitor().also { tunnel = it }.sockets.createSocket().apply { connect(InetSocketAddress(host, port), 10000) }
+            },
+            onFinished = { tunnel?.close() },
             onOpen = {
                 runOnUiThread {
                     if (isDestroyed || token != liveGeneration) return@runOnUiThread
@@ -3323,9 +3290,8 @@ class MainActivity : Activity() {
         liveStopButton.visibility = View.GONE
         setLiveIndicator(accent, "Starting @$name…")
         showLiveOverlay("Starting @$name… you can keep using the app while it logs in.", loading = true)
-        val base = settings.server
         agentOps.execute {
-            val result = runCatching { Api(this, base).postText("/agents/start", JSONObject().put("username", name), timeout = 90000) }
+            val result = runCatching { Api(this).postText("/agents/start", JSONObject().put("username", name), timeout = 90000) }
             runOnUiThread {
                 startingAccounts.remove(name)
                 if (isDestroyed) return@runOnUiThread
@@ -3359,7 +3325,7 @@ class MainActivity : Activity() {
         if (base.isBlank()) return
         agentOps.execute {
             val on = runCatching {
-                Api(this, base).json("/agents/status/${Api.segment(name)}", timeout = 5000).optBoolean("manual", false)
+                Api(this).json("/agents/status/${Api.segment(name)}", timeout = 5000).optBoolean("manual", false)
             }.getOrDefault(false)
             runOnUiThread {
                 if (!isDestroyed && account == name) updateLiveManualButton(on)
@@ -3374,7 +3340,7 @@ class MainActivity : Activity() {
         updateLiveManualButton(next)
         agentOps.execute {
             val res = runCatching {
-                Api(this, base).json("/agents/manual", "POST", JSONObject().put("username", name).put("manual", next), timeout = 5000)
+                Api(this).json("/agents/manual", "POST", JSONObject().put("username", name).put("manual", next), timeout = 5000)
                     .optBoolean("manual", next)
             }
             runOnUiThread {
@@ -3391,9 +3357,8 @@ class MainActivity : Activity() {
         liveStopButton.visibility = View.GONE
         setLiveIndicator(textMuted, "Stopping @$name…")
         showLiveOverlay("Stopping @$name…", loading = true)
-        val base = settings.server
         agentOps.execute {
-            val result = runCatching { Api(this, base).postText("/agents/stop", JSONObject().put("username", name), timeout = 20000) }
+            val result = runCatching { Api(this).postText("/agents/stop", JSONObject().put("username", name), timeout = 20000) }
             runOnUiThread {
                 if (isDestroyed) return@runOnUiThread
                 result.onSuccess {

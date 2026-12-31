@@ -5,6 +5,7 @@
     <application android:label="igbot" android:theme="@style/AppTheme"
         android:icon="@drawable/ic_inbox" android:allowBackup="false"
         android:supportsRtl="true">
+        <meta-data android:name="com.pcremote.PORT" android:value="5000" />
         <activity android:name=".MainActivity" android:exported="true" android:launchMode="singleTop">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
